@@ -33,6 +33,7 @@
 * 2022-11-03       pudding            first version
 ************************************************=********************************************************************/
 #include "zf_common_headfile.h"
+#include "screen.h"
 #pragma section all "cpu0_dsram"
 // 将本语句与#pragma section all restore语句之间的全局变量都放在CPU0的RAM中
 
@@ -43,24 +44,10 @@
 // **************************** 代码区域 ****************************
 int core0_main(void)
 {
-    char msg[80];
-
     clock_init();                   // 获取时钟频率<务必保留>
-    debug_init();                   // 初始化默认调试串口
+    debug_init();                   // 初始化默认调试串口（暂不接设备，保留以便后续调试）
 
-    uart_write_string(DEBUG_UART_INDEX, "\r\n\r\n=== wheelleg screen test ===\r\n");
-
-    ips200_init(IPS200_TYPE_SPI);
-    ips200_set_dir(IPS200_PORTAIT);
-    ips200_set_color(RGB565_BLACK, RGB565_WHITE);
-    ips200_clear();
-
-    ips200_show_string(0, 0,  "wheelleg");
-    ips200_show_string(0, 16, "IPS200 SPI OK");
-    ips200_show_string(0, 32, "TC377 300MHz");
-
-    zf_sprintf((int8 *)msg, "ips200 init done, clock %d Hz\r\n", (int32)AURIX_MCU_FREQUENCY);
-    uart_write_string(DEBUG_UART_INDEX, msg);
+    screen_show_boot_page();
 
     cpu_wait_event_ready();         // 等待所有核心初始化完毕
     while (TRUE)
