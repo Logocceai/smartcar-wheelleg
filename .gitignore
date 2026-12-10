@@ -1,0 +1,16 @@
+# ADS / TASKING 生成物
+Debug/
+Release/
+*.elf
+*.hex
+*.map
+*.o
+*.d
+*.launch
+*.scvd
+.metadata/
+
+# 备份与临时文件
+*.bak
+*.tmp
+~$*
