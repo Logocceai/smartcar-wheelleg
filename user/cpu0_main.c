@@ -34,6 +34,8 @@
 ************************************************=********************************************************************/
 #include "zf_common_headfile.h"
 #include "screen.h"
+#include "menu.h"
+#include "imu.h"
 #pragma section all "cpu0_dsram"
 // 将本语句与#pragma section all restore语句之间的全局变量都放在CPU0的RAM中
 
@@ -48,11 +50,18 @@ int core0_main(void)
     debug_init();                   // 初始化默认调试串口（暂不接设备，保留以便后续调试）
 
     screen_show_boot_page();
+    imu_init();
+    menu_init();
 
     cpu_wait_event_ready();         // 等待所有核心初始化完毕
+    pit_ms_init(CCU60_CH0, 10);     // 10ms 按键扫描中断
+    pit_ms_init(CCU60_CH1, 10);     // 10ms 陀螺仪采样中断
+
     while (TRUE)
     {
-        system_delay_ms(1000);
+        menu_update();
+        menu_tick();
+        system_delay_ms(5);
     }
 }
 
