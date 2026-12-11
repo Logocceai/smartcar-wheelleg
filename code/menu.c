@@ -1,6 +1,7 @@
 #include "menu.h"
 #include "screen.h"
 #include "imu.h"
+#include "wifi.h"
 
 #define MENU_ITEM_NONE          (0xFF)  // 无子页
 #define MENU_STACK_MAX          (4)     // 返回栈深度
@@ -38,14 +39,16 @@ typedef struct
     const char *title;
     const menu_item_t *items;
     uint8_t count;
-    void (*draw)(void);     // 自定义整页绘制，NULL 走默认列表
-    void (*tick)(void);     // 周期刷新，NULL 不刷新
+    void (*draw)(void);         // 自定义整页绘制，NULL 走默认列表
+    void (*tick)(void);         // 周期刷新，NULL 不刷新
+    void (*ok_action)(void);    // count==0 页面按 KEY3 时的动作，NULL 忽略
 } menu_page_t;
 
 enum
 {
     PAGE_ROOT = 0,
     PAGE_IMU,
+    PAGE_WIFI,
     PAGE_ABOUT,
     PAGE_COUNT
 };
@@ -53,10 +56,13 @@ enum
 static void menu_action_stub(void);
 static void menu_imu_draw(void);
 static void menu_imu_tick(void);
+static void menu_wifi_draw(void);
+static void menu_wifi_tick(void);
 
 static const menu_item_t root_items[] =
 {
     {"IMU",   MENU_ITEM_SUBMENU, PAGE_IMU,   NULL},
+    {"WiFi",  MENU_ITEM_SUBMENU, PAGE_WIFI,  NULL},
     {"About", MENU_ITEM_SUBMENU, PAGE_ABOUT, NULL},
 };
 
@@ -68,9 +74,10 @@ static const menu_item_t about_items[] =
 
 static const menu_page_t menu_pages[PAGE_COUNT] =
 {
-    {"WheelLeg", root_items,  2, NULL,           NULL},
-    {"IMU",      NULL,        0, menu_imu_draw,  menu_imu_tick},
-    {"About",    about_items, 2, NULL,           NULL},
+    {"WheelLeg", root_items,  3, NULL,           NULL,           NULL},
+    {"IMU",      NULL,        0, menu_imu_draw,  menu_imu_tick,  NULL},
+    {"WiFi",     NULL,        0, menu_wifi_draw, menu_wifi_tick, wifi_request_reconnect},
+    {"About",    about_items, 2, NULL,           NULL,           NULL},
 };
 
 static const char *const acc_label[3]  = {"AX", "AY", "AZ"};
@@ -156,6 +163,106 @@ static void menu_imu_tick(void)
         screen_show_float_at(32, y, data.gyro[i], 4, 1);
         screen_show_at(112, y, "dps");
     }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     WiFi 状态转显示文本
+// 参数说明     state       WiFi 状态
+// 返回参数     const char * 固定字符串，不需要释放
+// 使用示例     screen_show_at(48, 32, menu_wifi_state_text(status.state));
+// 备注信息     屏幕字库只有 ASCII，返回英文短文本；未知状态按 INIT 处理。
+// 实现来源     自写
+//-------------------------------------------------------------------------------------------------------------------
+static const char *menu_wifi_state_text(wifi_state_t state)
+{
+    switch (state)
+    {
+        case WIFI_STATE_IDLE:
+            return "IDLE";
+        case WIFI_STATE_TCP_OK:
+            return "TCP OK";
+        case WIFI_STATE_FAIL:
+            return "FAIL";
+        case WIFI_STATE_INIT:
+        default:
+            return "INIT";
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     WiFi 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     menu_wifi_draw();
+// 备注信息     清屏、画标题，并立即刷新一次状态。SPI 写屏阻塞，只能主循环调用。
+// 实现来源     自写：调用 screen_* 与本文件 menu_wifi_tick
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_wifi_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "WiFi");
+    screen_show_line(1, "KEY3: Reconnect");
+    menu_wifi_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     WiFi 页状态刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     menu_wifi_tick();
+// 备注信息     读取 CPU1 写入的共享快照并增量刷新，约 10Hz 调用。
+//              State 行在未连接（INIT/IDLE/FAIL）时以 1 秒周期黑白交替；TCP OK 时常亮。
+//              不调用 WiFi 库、不阻塞；版本/MAC/IP 为空时显示 "--"。
+// 实现来源     自写：wifi_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_wifi_tick(void)
+{
+    static uint8_t blink_divider = 0;
+    static uint8_t blink_on = 0;
+    wifi_status_t status;
+    char state_text[32];
+    const char *text;
+
+    blink_divider++;
+    if (blink_divider >= 10)        // 10 x 100ms = 1s
+    {
+        blink_divider = 0;
+        blink_on = !blink_on;
+    }
+
+    wifi_get_status(&status);
+
+    snprintf(state_text, sizeof(state_text), "State: %s", menu_wifi_state_text(status.state));
+
+    if (status.state == WIFI_STATE_TCP_OK)
+    {
+        screen_clear_line(2);
+        screen_show_line(2, state_text);
+    }
+    else if (blink_on)
+    {
+        screen_show_line_highlight(2, state_text);
+    }
+    else
+    {
+        screen_clear_line(2);
+        screen_show_line(2, state_text);
+    }
+
+    text = (status.version[0] != '\0') ? status.version : "--";
+    screen_clear_line(4);
+    screen_show_at(0, 64, "Ver :");
+    screen_show_at(48, 64, text);
+
+    text = (status.mac[0] != '\0') ? status.mac : "--";
+    screen_clear_line(5);
+    screen_show_at(0, 80, "MAC :");
+    screen_show_at(48, 80, text);
+
+    text = (status.ip[0] != '\0') ? status.ip : "--";
+    screen_clear_line(6);
+    screen_show_at(0, 96, "IP  :");
+    screen_show_at(48, 96, text);
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -257,6 +364,10 @@ void menu_update(void)
                 current_index = index_stack[stack_top];
                 menu_draw();
             }
+        }
+        else if ((event & MENU_EVENT_OK) && (page->ok_action != NULL))
+        {
+            page->ok_action();
         }
         return;
     }
