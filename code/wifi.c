@@ -7,6 +7,7 @@
 
 #include "wifi.h"
 #include "wifi_scope.h"
+#include "settings.h"
 #include "IfxCpu.h"
 
 #define WIFI_RETRY_MS           (5000)  // 未连接时的重试间隔，单位 ms
@@ -24,6 +25,8 @@ typedef struct
 // 不能用 .bss.lmubss：它链接到 0x90000000 的 cached 别名，两核 D-cache 不一致，
 // CPU1 写入后 CPU0 可能一直读到旧值；__dsync() 只保证写顺序，不刷新 cache。
 static wifi_shared_t g_wifi_shared;
+
+static char g_wifi_target_ip[16] = WIFI_TARGET_IP;   // 运行时目标 IP，CPU0 菜单写、CPU1 连接读
 
 #pragma section all "cpu1_dsram"
 static uint8_t g_started;               // 1=首次初始化已执行
@@ -141,7 +144,7 @@ static void wifi_connect_once(void)
         return;
     }
 
-    if (wifi_spi_socket_connect("TCP", WIFI_TARGET_IP, WIFI_TARGET_PORT, WIFI_LOCAL_PORT) != 0)
+    if (wifi_spi_socket_connect("TCP", g_wifi_target_ip, WIFI_TARGET_PORT, WIFI_LOCAL_PORT) != 0)
     {
         wifi_shared_write(WIFI_STATE_IDLE, wifi_spi_version, wifi_spi_mac_addr, NULL);
         return;
@@ -253,6 +256,95 @@ void wifi_get_status(wifi_status_t *out)
         out->mac[0] = '\0';
         out->ip[0] = '\0';
     }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     校验 IPv4 字符串
+// 参数说明     ip          以 '\0' 结尾的字符串
+// 返回参数     uint8_t     1=格式合法，0=非法
+// 使用示例     if (wifi_ip_is_valid("192.168.1.100")) { ... }
+// 备注信息     只接受 a.b.c.d 四段十进制、每段 0~255，且不允许尾部多余字符。
+// 实现来源     自写：sscanf 格式解析
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t wifi_ip_is_valid(const char *ip)
+{
+    unsigned int a;
+    unsigned int b;
+    unsigned int c;
+    unsigned int d;
+    char tail;
+
+    if (ip == NULL)
+    {
+        return 0;
+    }
+
+    if (sscanf(ip, "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4)
+    {
+        return 0;
+    }
+
+    if ((a > 255) || (b > 255) || (c > 255) || (d > 255))
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     WiFi 配置初始化
+// 参数说明     void
+// 返回参数     void
+// 使用示例     在 CPU0 启动阶段调用 wifi_config_init();
+// 备注信息     从 DFlash 参数区加载 WiFi 目标 IP；首次上电写入 wifi.h 里的默认值。
+//              内部会调用 settings_init()，可能执行一次 Flash 擦写，只在启动阶段调用。
+// 实现来源     混合：settings_init / settings_get（自写 settings 模块）+ 默认配置（自写）
+//-------------------------------------------------------------------------------------------------------------------
+void wifi_config_init(void)
+{
+    settings_init(WIFI_TARGET_IP);
+    wifi_copy_string(g_wifi_target_ip, (uint8_t)sizeof(g_wifi_target_ip), settings_get()->wifi_target_ip);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     设置 WiFi 目标 IP
+// 参数说明     ip          以 '\0' 结尾的 IP 字符串，格式必须为 a.b.c.d
+// 返回参数     void
+// 使用示例     wifi_set_target_ip("192.168.1.100");
+// 备注信息     只在 CPU0 调用。格式非法时直接忽略；合法时更新运行时 IP 并写入 DFlash。
+//              保存约几十毫秒，不要让它在中断或高频循环中执行。
+// 实现来源     混合：格式校验（自写）+ settings_set_wifi_ip / settings_save（自写 settings 模块）
+//-------------------------------------------------------------------------------------------------------------------
+void wifi_set_target_ip(const char *ip)
+{
+    if (!wifi_ip_is_valid(ip))
+    {
+        return;
+    }
+
+    wifi_copy_string(g_wifi_target_ip, (uint8_t)sizeof(g_wifi_target_ip), ip);
+    settings_set_wifi_ip(g_wifi_target_ip);
+    settings_save();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     读取 WiFi 目标 IP
+// 参数说明     buf         输出缓冲区
+// 参数说明     size        缓冲区字节数
+// 返回参数     void
+// 使用示例     char ip[16]; wifi_get_target_ip(ip, sizeof(ip));
+// 备注信息     拷贝当前运行时目标 IP，保证以 '\0' 结尾；只在 CPU0 菜单显示中使用。
+// 实现来源     自写
+//-------------------------------------------------------------------------------------------------------------------
+void wifi_get_target_ip(char *buf, uint8_t size)
+{
+    if (buf == NULL)
+    {
+        return;
+    }
+
+    wifi_copy_string(buf, size, g_wifi_target_ip);
 }
 
 //-------------------------------------------------------------------------------------------------------------------

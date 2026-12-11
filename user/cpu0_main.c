@@ -37,6 +37,8 @@
 #include "menu.h"
 #include "imu.h"
 #include "init_window.h"
+#include "wifi.h"
+#include "motor.h"
 #include "wifi_scope.h"
 #pragma section all "cpu0_dsram"
 // 将本语句与#pragma section all restore语句之间的全局变量都放在CPU0的RAM中
@@ -55,6 +57,8 @@ int core0_main(void)
 
     screen_show_boot_page();
     imu_init();
+    wifi_config_init();             // 从 DFlash 加载 WiFi 目标 IP，首次上电写默认值
+    motor_init();                   // UART3 460800，先发 0 占空比
     menu_init();
 
     if (!init_window_has_time())
@@ -66,11 +70,12 @@ int core0_main(void)
     pit_ms_init(CCU60_CH0, 10);     // 10ms 按键扫描中断
     pit_ms_init(CCU60_CH1, 10);     // 10ms 陀螺仪采样中断
 
-    while (TRUE)
+while (TRUE)
     {
         menu_update();
+        motor_poll();               // 10ms 发送占空比、更新速度/在线状态
         menu_tick();
-        wifi_scope_poll();          // 采集 IMU 六轴到 WiFi 示波器共享数组
+        wifi_scope_poll();
         system_delay_ms(5);
     }
 }

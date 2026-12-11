@@ -2,6 +2,8 @@
 #include "screen.h"
 #include "imu.h"
 #include "wifi.h"
+#include "motor.h"
+#include "settings.h"
 
 #define MENU_ITEM_NONE          (0xFF)  // 无子页
 #define MENU_STACK_MAX          (4)     // 返回栈深度
@@ -19,6 +21,11 @@
 #define MENU_EVENT_DOWN         (1 << 1)
 #define MENU_EVENT_OK           (1 << 2)
 #define MENU_EVENT_BACK         (1 << 3)
+#define MENU_EVENT_UP_LONG      (1 << 4)
+#define MENU_EVENT_DOWN_LONG    (1 << 5)
+
+#define MENU_KEY_LONG_DELAY     (50)    // 50 x 10ms = 500ms，叠加库的 1s 长按 = 约 1.5s
+#define MENU_KEY_LONG_REPEAT    (50)    // 50 x 10ms = 500ms，长按后每 500ms 触发一次
 
 typedef enum
 {
@@ -39,45 +46,100 @@ typedef struct
     const char *title;
     const menu_item_t *items;
     uint8_t count;
-    void (*draw)(void);         // 自定义整页绘制，NULL 走默认列表
-    void (*tick)(void);         // 周期刷新，NULL 不刷新
-    void (*ok_action)(void);    // count==0 页面按 KEY3 时的动作，NULL 忽略
+    void (*draw)(void);             // 自定义整页绘制，NULL 走默认列表
+    void (*tick)(void);             // 周期刷新，NULL 不刷新
+    void (*ok_action)(void);        // count==0 页面按 KEY3 时的动作，NULL 忽略
+    uint8_t (*key_handler)(uint8_t event);  // 自定义按键处理，返回 1 表示已处理
 } menu_page_t;
 
 enum
 {
     PAGE_ROOT = 0,
     PAGE_IMU,
-    PAGE_WIFI,
+    PAGE_WIFI,          // WiFi 列表
+    PAGE_WIFI_STATUS,   // WiFi 状态详情
+    PAGE_WIFI_IP,       // WiFi 目标 IP 编辑
+    PAGE_MOTOR,         // 电机控制列表
+    PAGE_MOTOR_PARAM,   // 电机参数
+    PAGE_MOTOR_STATUS,  // 电机状态
+    PAGE_TEST,          // 开环测试
     PAGE_ABOUT,
     PAGE_COUNT
 };
 
-static void menu_action_stub(void);
+static void menu_about_draw(void);
 static void menu_imu_draw(void);
 static void menu_imu_tick(void);
+static void menu_go_back(void);
+static void menu_wifi_list_tick(void);
 static void menu_wifi_draw(void);
 static void menu_wifi_tick(void);
+static void menu_wifi_ip_draw(void);
+static void menu_wifi_ip_tick(void);
+static uint8_t menu_wifi_ip_key(uint8_t event);
+static void menu_test_left_forward(void);
+static void menu_test_right_forward(void);
+static void menu_test_both_forward(void);
+static void menu_test_both_reverse(void);
+static void menu_test_stop(void);
+static void menu_test_tick(void);
+static uint8_t menu_test_key(uint8_t event);
+static void menu_motor_start(void);
+static void menu_motor_pause(void);
+static void menu_motor_list_tick(void);
+static uint8_t menu_motor_list_key(uint8_t event);
+static void menu_motor_param_draw(void);
+static void menu_motor_param_tick(void);
+static void menu_motor_param_step(int16_t step);
+static uint8_t menu_motor_param_key(uint8_t event);
+static void menu_motor_status_draw(void);
+static void menu_motor_status_tick(void);
 
 static const menu_item_t root_items[] =
 {
     {"IMU",   MENU_ITEM_SUBMENU, PAGE_IMU,   NULL},
     {"WiFi",  MENU_ITEM_SUBMENU, PAGE_WIFI,  NULL},
+    {"Motor", MENU_ITEM_SUBMENU, PAGE_MOTOR, NULL},
+    {"TEST",  MENU_ITEM_SUBMENU, PAGE_TEST,  NULL},
     {"About", MENU_ITEM_SUBMENU, PAGE_ABOUT, NULL},
 };
 
-static const menu_item_t about_items[] =
+static const menu_item_t wifi_items[] =
 {
-    {"Version v0.1", MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_action_stub},
-    {"Build TC377",  MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_action_stub},
+    {"Status",    MENU_ITEM_SUBMENU, PAGE_WIFI_STATUS, NULL},
+    {"Set IP",    MENU_ITEM_SUBMENU, PAGE_WIFI_IP,     NULL},
+    {"Reconnect", MENU_ITEM_ACTION,  MENU_ITEM_NONE,   wifi_request_reconnect},
+};
+
+static const menu_item_t motor_items[] =
+{
+    {"Parameter", MENU_ITEM_SUBMENU, PAGE_MOTOR_PARAM,  NULL},
+    {"Status",    MENU_ITEM_SUBMENU, PAGE_MOTOR_STATUS, NULL},
+    {"Start",     MENU_ITEM_ACTION,  MENU_ITEM_NONE,    menu_motor_start},
+    {"Pause",     MENU_ITEM_ACTION,  MENU_ITEM_NONE,    menu_motor_pause},
+};
+
+static const menu_item_t test_items[] =
+{
+    {"BUTTON1 L+15%",   MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_test_left_forward},
+    {"BUTTON2 R+15%",   MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_test_right_forward},
+    {"BUTTON3 Both+15%", MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_test_both_forward},
+    {"BUTTON4 Both-15%", MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_test_both_reverse},
+    {"BUTTON5 Stop",    MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_test_stop},
 };
 
 static const menu_page_t menu_pages[PAGE_COUNT] =
 {
-    {"WheelLeg", root_items,  3, NULL,           NULL,           NULL},
-    {"IMU",      NULL,        0, menu_imu_draw,  menu_imu_tick,  NULL},
-    {"WiFi",     NULL,        0, menu_wifi_draw, menu_wifi_tick, wifi_request_reconnect},
-    {"About",    about_items, 2, NULL,           NULL,           NULL},
+    {"WheelLeg", root_items, 5, NULL, NULL, NULL, NULL},
+    {"IMU", NULL, 0, menu_imu_draw, menu_imu_tick, NULL, NULL},
+    {"WiFi", wifi_items, 3, NULL, menu_wifi_list_tick, NULL, NULL},
+    {"WiFi Status", NULL, 0, menu_wifi_draw, menu_wifi_tick, NULL, NULL},
+    {"Set Target IP", NULL, 0, menu_wifi_ip_draw, menu_wifi_ip_tick, NULL, menu_wifi_ip_key},
+    {"Motor", motor_items, 4, NULL, menu_motor_list_tick, NULL, menu_motor_list_key},
+    {"Motor Parameter", NULL, 0, menu_motor_param_draw, menu_motor_param_tick, NULL, menu_motor_param_key},
+    {"Motor Status", NULL, 0, menu_motor_status_draw, menu_motor_status_tick, NULL, NULL},
+    {"TEST", test_items, 5, NULL, menu_test_tick, NULL, menu_test_key},
+    {"About", NULL, 0, menu_about_draw, NULL, NULL, NULL},
 };
 
 static const char *const acc_label[3]  = {"AX", "AY", "AZ"};
@@ -90,16 +152,28 @@ static uint8_t index_stack[MENU_STACK_MAX];
 static uint8_t stack_top;
 static volatile uint8_t menu_event;
 
+static uint8_t g_ip_edit[4];        // IP 编辑中的四段值
+static uint8_t g_ip_segment;        // 当前编辑段 0~3
+static uint8_t g_long_delay[2];     // 长按延迟计数 0=UP 1=DOWN
+static uint8_t g_long_repeat[2];    // 长按重复节流
+static int16_t g_motor_param_duty = SETTINGS_MOTOR_DUTY_DEFAULT;  // 电机速度参数
+static uint8_t g_motor_run;         // 1=Start 已运行，Pause/退出清零
+
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     动作占位函数
+// 函数简介     About 页整页绘制
 // 参数说明     void
 // 返回参数     void
-// 使用示例     菜单项 action 指针指向本函数
-// 备注信息     第一版仅验证菜单导航，不触发任何控制动作。
-// 实现来源     自写占位函数
+// 使用示例     进入 About 时调用
+// 备注信息     只读页，显示工程名和平台，KEY4 返回。
+// 实现来源     自写：screen_*
 //-------------------------------------------------------------------------------------------------------------------
-static void menu_action_stub(void)
+static void menu_about_draw(void)
 {
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "About");
+    screen_show_line(2, "WheelLeg");
+    screen_show_line(3, "TC377 300MHz");
+    screen_show_line(14, "KEY4: Back");
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -200,8 +274,7 @@ static const char *menu_wifi_state_text(wifi_state_t state)
 static void menu_wifi_draw(void)
 {
     screen_clear();
-    screen_show_line_highlight(MENU_LINE_TITLE, "WiFi");
-    screen_show_line(1, "KEY3: Reconnect");
+    screen_show_line_highlight(MENU_LINE_TITLE, "WiFi Status");
     menu_wifi_tick();
 }
 
@@ -221,6 +294,7 @@ static void menu_wifi_tick(void)
     static uint8_t blink_on = 0;
     wifi_status_t status;
     char state_text[32];
+    char target[16];
     const char *text;
 
     blink_divider++;
@@ -263,6 +337,514 @@ static void menu_wifi_tick(void)
     screen_clear_line(6);
     screen_show_at(0, 96, "IP  :");
     screen_show_at(48, 96, text);
+
+    wifi_get_target_ip(target, (uint8_t)sizeof(target));
+    screen_clear_line(7);
+    screen_show_at(0, 112, "Target:");
+    screen_show_at(56, 112, target);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     WiFi 列表页状态行刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 WiFi 列表页 tick 中调用
+// 备注信息     在列表底部第 14 行显示当前 WiFi 状态，列表项只占第 2~4 行，不冲突。
+// 实现来源     自写：wifi_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_wifi_list_tick(void)
+{
+    wifi_status_t status;
+    char text[32];
+
+    wifi_get_status(&status);
+    snprintf(text, sizeof(text), "State: %s", menu_wifi_state_text(status.state));
+
+    screen_clear_line(14);
+    screen_show_line(14, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     WiFi 目标 IP 编辑页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Set Target IP 页时调用
+// 备注信息     从当前目标 IP 解析四段值，重置到第 0 段并刷新。
+// 实现来源     混合：wifi_get_target_ip（自写 wifi 模块）+ sscanf（标准库）+ screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_wifi_ip_draw(void)
+{
+    char ip[16];
+    unsigned int a;
+    unsigned int b;
+    unsigned int c;
+    unsigned int d;
+
+    wifi_get_target_ip(ip, (uint8_t)sizeof(ip));
+
+    if (sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) == 4)
+    {
+        g_ip_edit[0] = (uint8_t)a;
+        g_ip_edit[1] = (uint8_t)b;
+        g_ip_edit[2] = (uint8_t)c;
+        g_ip_edit[3] = (uint8_t)d;
+    }
+
+    g_ip_segment = 0;
+
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Set Target IP");
+    menu_wifi_ip_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     WiFi 目标 IP 编辑页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入页面和每次按键后调用
+// 备注信息     当前编辑段用方括号标出；第 4、5 行显示按键提示。
+// 实现来源     自写：snprintf + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_wifi_ip_tick(void)
+{
+    char text[40];
+
+    snprintf(text, sizeof(text), "IP: %s%u%s.%s%u%s.%s%u%s.%s%u%s",
+             (g_ip_segment == 0) ? "[" : "", (unsigned int)g_ip_edit[0], (g_ip_segment == 0) ? "]" : "",
+             (g_ip_segment == 1) ? "[" : "", (unsigned int)g_ip_edit[1], (g_ip_segment == 1) ? "]" : "",
+             (g_ip_segment == 2) ? "[" : "", (unsigned int)g_ip_edit[2], (g_ip_segment == 2) ? "]" : "",
+             (g_ip_segment == 3) ? "[" : "", (unsigned int)g_ip_edit[3], (g_ip_segment == 3) ? "]" : "");
+
+    screen_clear_line(2);
+    screen_show_line(2, text);
+
+    screen_clear_line(4);
+    screen_show_line(4, "KEY1/2: +/-  KEY3: Next");
+
+    screen_clear_line(5);
+    screen_show_line(5, "KEY4: Save");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     WiFi 目标 IP 编辑页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     KEY1/KEY2 调当前段 0~255，KEY3 切换段，KEY4 保存并返回。
+//              保存会写 DFlash，耗时几十毫秒，只允许在主循环调用。
+// 实现来源     混合：wifi_set_target_ip（自写 wifi 模块）+ 菜单导航（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_wifi_ip_key(uint8_t event)
+{
+    char ip[16];
+
+    if (event & MENU_EVENT_UP)
+    {
+        g_ip_edit[g_ip_segment]++;
+        menu_wifi_ip_tick();
+        return 1;
+    }
+
+    if (event & MENU_EVENT_UP_LONG)
+    {
+        g_ip_edit[g_ip_segment] = (uint8_t)(g_ip_edit[g_ip_segment] + 10);
+        menu_wifi_ip_tick();
+        return 1;
+    }
+
+    if (event & MENU_EVENT_DOWN)
+    {
+        g_ip_edit[g_ip_segment]--;
+        menu_wifi_ip_tick();
+        return 1;
+    }
+
+    if (event & MENU_EVENT_DOWN_LONG)
+    {
+        g_ip_edit[g_ip_segment] = (uint8_t)(g_ip_edit[g_ip_segment] - 10);
+        menu_wifi_ip_tick();
+        return 1;
+    }
+
+    if (event & MENU_EVENT_OK)
+    {
+        g_ip_segment = (uint8_t)((g_ip_segment + 1) % 4);
+        menu_wifi_ip_tick();
+        return 1;
+    }
+
+    if (event & MENU_EVENT_BACK)
+    {
+        snprintf(ip, sizeof(ip), "%u.%u.%u.%u",
+                 (unsigned int)g_ip_edit[0], (unsigned int)g_ip_edit[1],
+                 (unsigned int)g_ip_edit[2], (unsigned int)g_ip_edit[3]);
+
+        screen_clear_line(14);
+        screen_show_line(14, "Saving...");
+        wifi_set_target_ip(ip);
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TEST 按钮：左轮正转 15%
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 TEST 菜单项调用
+// 备注信息     占空比 1500（15%），运行 2 秒后由 motor_poll() 自动归零。
+// 实现来源     混合：motor_test_run（自写电机模块）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_test_left_forward(void)
+{
+    motor_test_run(1500, 0, 2000);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TEST 按钮：右轮正转 15%
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 TEST 菜单项调用
+// 备注信息     占空比 1500（15%），运行 2 秒后自动归零。
+// 实现来源     混合：motor_test_run（自写电机模块）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_test_right_forward(void)
+{
+    motor_test_run(0, 1500, 2000);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TEST 按钮：双轮正转 15%
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 TEST 菜单项调用
+// 备注信息     占空比 1500（15%），运行 2 秒后自动归零。
+// 实现来源     混合：motor_test_run（自写电机模块）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_test_both_forward(void)
+{
+    motor_test_run(1500, 1500, 2000);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TEST 按钮：双轮反转 15%
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 TEST 菜单项调用
+// 备注信息     占空比 -1500（15%），运行 2 秒后自动归零。
+// 实现来源     混合：motor_test_run（自写电机模块）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_test_both_reverse(void)
+{
+    motor_test_run(-1500, -1500, 2000);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TEST 按钮：立即停止
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 TEST 菜单项调用
+// 备注信息     直接发 0 占空比，并取消耗时运行标志。
+// 实现来源     混合：motor_set_duty（自写电机模块）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_test_stop(void)
+{
+    motor_set_duty(0, 0);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TEST 页状态刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 TEST 页 tick 中调用
+// 备注信息     第 14 行显示左右速度和 online，列表 5 项只占第 2~6 行。
+// 实现来源     自写：motor_get_data + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_test_tick(void)
+{
+    motor_data_t data;
+    char text[32];
+
+    motor_get_data(&data);
+    snprintf(text, sizeof(text), "L:%d R:%d ON:%u",
+             (int)data.left_speed, (int)data.right_speed, (unsigned int)data.online);
+
+    screen_clear_line(14);
+    screen_show_line(14, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TEST 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     只处理 BACK：先发 0 占空比再返回；UP/DOWN/OK 返回 0，交给默认列表导航。
+// 实现来源     混合：motor_set_duty（自写电机模块）+ menu_go_back（自写菜单）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_test_key(uint8_t event)
+{
+    if (event & MENU_EVENT_BACK)
+    {
+        motor_set_duty(0, 0);
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 按钮：开始运行
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 Motor 菜单 Start 项调用
+// 备注信息     当前按参数栏速度做开环运行；以后控制小车时，把这里替换成控制环启动。
+// 实现来源     混合：motor_set_duty（自写电机模块）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_motor_start(void)
+{
+    g_motor_run = 1;
+    motor_set_duty(g_motor_param_duty, g_motor_param_duty);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 按钮：暂停
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 Motor 菜单 Pause 项调用
+// 备注信息     发 0 占空比并清除运行标志。
+// 实现来源     混合：motor_set_duty（自写电机模块）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_motor_pause(void)
+{
+    g_motor_run = 0;
+    motor_set_duty(0, 0);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 列表页状态行刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Motor 列表页 tick 中调用
+// 备注信息     第 14 行显示是否在运行和通信在线状态。
+// 实现来源     自写：motor_get_data / motor_get_duty + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_motor_list_tick(void)
+{
+    motor_data_t data;
+    int16_t duty_left;
+    int16_t duty_right;
+    char text[32];
+
+    motor_get_data(&data);
+    motor_get_duty(&duty_left, &duty_right);
+
+    snprintf(text, sizeof(text), "Run:%s ON:%u",
+             ((duty_left != 0) || (duty_right != 0)) ? "YES" : "NO",
+             (unsigned int)data.online);
+
+    screen_clear_line(14);
+    screen_show_line(14, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 列表页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     只处理 BACK：退出 Motor 菜单前先归零；UP/DOWN/OK 交给默认列表导航。
+// 实现来源     混合：motor_set_duty（自写电机模块）+ menu_go_back（自写菜单）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_motor_list_key(uint8_t event)
+{
+    if (event & MENU_EVENT_BACK)
+    {
+        g_motor_run = 0;
+        motor_set_duty(0, 0);
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 参数页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Motor → Parameter 时调用
+// 备注信息     清屏、画标题并刷新一次速度参数。
+// 实现来源     自写：screen_* + menu_motor_param_tick
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_motor_param_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Motor Parameter");
+    menu_motor_param_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 参数页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入页面和每次按键后调用
+// 备注信息     显示速度参数。
+// 实现来源     自写：snprintf + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_motor_param_tick(void)
+{
+    char text[32];
+
+    snprintf(text, sizeof(text), "Speed: %d (%d%%)",
+             (int)g_motor_param_duty, (int)(g_motor_param_duty / 100));
+    screen_clear_line(2);
+    screen_show_line(2, text);
+
+    screen_clear_line(5);
+    screen_show_line(5, "KEY1/2: +/-  KEY4: Save");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 参数页步进调整
+// 参数说明     step        调整量，正数增加、负数减少
+// 返回参数     void
+// 使用示例     menu_motor_param_step(100);
+// 备注信息     统一做加减、0~5000 限幅和刷新，供四个按键分支复用。
+// 实现来源     自写
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_motor_param_step(int16_t step)
+{
+    g_motor_param_duty += step;
+
+    if (g_motor_param_duty > SETTINGS_MOTOR_DUTY_MAX)
+    {
+        g_motor_param_duty = SETTINGS_MOTOR_DUTY_MAX;
+    }
+    else if (g_motor_param_duty < 0)
+    {
+        g_motor_param_duty = 0;
+    }
+
+    menu_motor_param_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 参数页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     短按调 1%（100），长按调 10%（1000），范围 0~5000；
+//              KEY4 保存到 DFlash 并返回，运行中会立即应用新速度。
+// 实现来源     混合：settings_set_motor_duty / settings_save / motor_set_duty（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_motor_param_key(uint8_t event)
+{
+    if (event & MENU_EVENT_UP)
+    {
+        menu_motor_param_step(100);
+        return 1;
+    }
+
+    if (event & MENU_EVENT_UP_LONG)
+    {
+        menu_motor_param_step(1000);
+        return 1;
+    }
+
+    if (event & MENU_EVENT_DOWN)
+    {
+        menu_motor_param_step(-100);
+        return 1;
+    }
+
+    if (event & MENU_EVENT_DOWN_LONG)
+    {
+        menu_motor_param_step(-1000);
+        return 1;
+    }
+
+    if (event & MENU_EVENT_BACK)
+    {
+        screen_clear_line(14);
+        screen_show_line(14, "Saving...");
+
+        settings_set_motor_duty((uint16_t)g_motor_param_duty);
+        settings_save();
+
+        if (g_motor_run)
+        {
+            motor_set_duty(g_motor_param_duty, g_motor_param_duty);
+        }
+
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 状态页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Motor → Status 时调用
+// 备注信息     清屏、画标题并立即刷新状态。
+// 实现来源     自写：screen_* + menu_motor_status_tick
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_motor_status_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Motor Status");
+    menu_motor_status_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Motor 状态页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     Motor 状态页 tick 中调用
+// 备注信息     显示初始化、通信在线、目标占空比、左右速度和运行状态。
+// 实现来源     自写：motor_get_data / motor_get_duty / motor_is_ready + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_motor_status_tick(void)
+{
+    motor_data_t data;
+    int16_t duty_left;
+    int16_t duty_right;
+    char text[32];
+
+    motor_get_data(&data);
+    motor_get_duty(&duty_left, &duty_right);
+
+    screen_clear_line(2);
+    snprintf(text, sizeof(text), "Init  : %s", motor_is_ready() ? "OK" : "NO");
+    screen_show_line(2, text);
+
+    screen_clear_line(3);
+    snprintf(text, sizeof(text), "Online: %u", (unsigned int)data.online);
+    screen_show_line(3, text);
+
+    screen_clear_line(4);
+    snprintf(text, sizeof(text), "Duty  : %d", (int)duty_left);
+    screen_show_line(4, text);
+
+    screen_clear_line(5);
+    snprintf(text, sizeof(text), "L     : %d rpm", (int)data.left_speed);
+    screen_show_line(5, text);
+
+    screen_clear_line(6);
+    snprintf(text, sizeof(text), "R     : %d rpm", (int)data.right_speed);
+    screen_show_line(6, text);
+
+    screen_clear_line(7);
+    snprintf(text, sizeof(text), "Run   : %s",
+             ((duty_left != 0) || (duty_right != 0)) ? "YES" : "NO");
+    screen_show_line(7, text);
+
+    screen_clear_line(14);
+    screen_show_line(14, "KEY4: Back");
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -305,6 +887,25 @@ static void menu_draw(void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
+// 函数简介     返回上一级菜单
+// 参数说明     void
+// 返回参数     void
+// 使用示例     在按键处理或 count==0 页面返回时调用
+// 备注信息     从返回栈弹出一级并重绘；栈空时不做任何操作。
+// 实现来源     自写：菜单返回栈
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_go_back(void)
+{
+    if (stack_top > 0)
+    {
+        stack_top--;
+        current_page = page_stack[stack_top];
+        current_index = index_stack[stack_top];
+        menu_draw();
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
 // 函数简介     菜单初始化
 // 参数说明     void
 // 返回参数     void
@@ -321,6 +922,9 @@ void menu_init(void)
     current_index = 0;
     stack_top = 0;
     menu_event = 0;
+
+    g_motor_param_duty = (int16_t)settings_get_motor_duty();
+    g_motor_run = 0;
 
     menu_draw();
 }
@@ -353,17 +957,16 @@ void menu_update(void)
 
     page = &menu_pages[current_page];
 
+    if ((page->key_handler != NULL) && (page->key_handler(event) != 0))
+    {
+        return;
+    }
+
     if (page->count == 0)
     {
         if (event & MENU_EVENT_BACK)
         {
-            if (stack_top > 0)
-            {
-                stack_top--;
-                current_page = page_stack[stack_top];
-                current_index = index_stack[stack_top];
-                menu_draw();
-            }
+            menu_go_back();
         }
         else if ((event & MENU_EVENT_OK) && (page->ok_action != NULL))
         {
@@ -403,13 +1006,7 @@ void menu_update(void)
     }
     else if (event & MENU_EVENT_BACK)
     {
-        if (stack_top > 0)
-        {
-            stack_top--;
-            current_page = page_stack[stack_top];
-            current_index = index_stack[stack_top];
-            menu_draw();
-        }
+        menu_go_back();
     }
 }
 
@@ -473,5 +1070,59 @@ void menu_key_scan_isr(void)
     {
         menu_event |= MENU_EVENT_BACK;
         key_clear_state(MENU_KEY_BACK);
+    }
+
+    /* 长按 UP：库在 1s 置 KEY_LONG_PRESS，再等 500ms，合计约 1.5s 后每 500ms 触发一次 */
+    if (key_get_state(MENU_KEY_UP) == KEY_LONG_PRESS)
+    {
+        if (g_long_delay[0] < MENU_KEY_LONG_DELAY)
+        {
+            g_long_delay[0]++;
+            if (g_long_delay[0] == MENU_KEY_LONG_DELAY)
+            {
+                menu_event |= MENU_EVENT_UP_LONG;   // 约 1.5s，第一次 +10
+            }
+        }
+        else
+        {
+            g_long_repeat[0]++;
+            if (g_long_repeat[0] >= MENU_KEY_LONG_REPEAT)
+            {
+                g_long_repeat[0] = 0;
+                menu_event |= MENU_EVENT_UP_LONG;   // 之后每 500ms +10
+            }
+        }
+    }
+    else
+    {
+        g_long_delay[0] = 0;
+        g_long_repeat[0] = 0;
+    }
+
+    /* 长按 DOWN */
+    if (key_get_state(MENU_KEY_DOWN) == KEY_LONG_PRESS)
+    {
+        if (g_long_delay[1] < MENU_KEY_LONG_DELAY)
+        {
+            g_long_delay[1]++;
+            if (g_long_delay[1] == MENU_KEY_LONG_DELAY)
+            {
+                menu_event |= MENU_EVENT_DOWN_LONG; // 约 1.5s，第一次 -10
+            }
+        }
+        else
+        {
+            g_long_repeat[1]++;
+            if (g_long_repeat[1] >= MENU_KEY_LONG_REPEAT)
+            {
+                g_long_repeat[1] = 0;
+                menu_event |= MENU_EVENT_DOWN_LONG; // 之后每 500ms -10
+            }
+        }
+    }
+    else
+    {
+        g_long_delay[1] = 0;
+        g_long_repeat[1] = 0;
     }
 }
