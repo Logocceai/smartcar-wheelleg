@@ -6,6 +6,7 @@
  */
 
 #include "wifi.h"
+#include "wifi_scope.h"
 #include "IfxCpu.h"
 
 #define WIFI_RETRY_MS           (5000)  // 未连接时的重试间隔，单位 ms
@@ -147,6 +148,7 @@ static void wifi_connect_once(void)
     }
 
     wifi_shared_write(WIFI_STATE_TCP_OK, wifi_spi_version, wifi_spi_mac_addr, wifi_spi_ip_addr_port);
+    wifi_scope_init();      // 绑定逐飞助手接口并配置示波器，只有 CPU1 调用
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -169,6 +171,12 @@ void wifi_task(void)
         g_last_retry_ms = system_getval_ms();
         wifi_init_once();
         return;
+    }
+
+    /* TCP 已连接时优先发送示波器数据，不受后面的重试分频影响 */
+    if ((wifi_state_t)g_wifi_shared.state == WIFI_STATE_TCP_OK)
+    {
+        wifi_scope_task();
     }
 
     /* CPU0 按 KEY3 请求重连：序号变化就执行一次完整连接，不受自动重连宏限制 */

@@ -37,6 +37,7 @@
 #include "menu.h"
 #include "imu.h"
 #include "init_window.h"
+#include "wifi_scope.h"
 #pragma section all "cpu0_dsram"
 // 将本语句与#pragma section all restore语句之间的全局变量都放在CPU0的RAM中
 
@@ -69,6 +70,7 @@ int core0_main(void)
     {
         menu_update();
         menu_tick();
+        wifi_scope_poll();          // 采集 IMU 六轴到 WiFi 示波器共享数组
         system_delay_ms(5);
     }
 }
