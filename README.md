@@ -42,9 +42,20 @@
 
 ## 协作
 
-- 开工先 `git pull`，编译通过就 `git push`，不攒一整天——改动越大冲突越难解。
+- 开工先 `git pull`；编译通过后按下面的“提交与上传规范”提交，push 前需本人确认。
 - 改动集中在 `code/`；`user/` 只在加中断/任务时动；`libraries/` 不动。
 - 提交信息用英文 Conventional Commits，如 `feat: add imu init`。
+
+## 提交与上传规范
+
+1. **提交前检查**：`git status` 只包含本次改动的 `code/`、`user/`、`docs/`、`README.md`；`Debug/` 不入库。
+2. **敏感配置不提交**：`code/wifi.h` 的 SSID、密码、电脑 IP 只在本地保留；提交版保持 `YOUR_WIFI_SSID` / `YOUR_WIFI_PASSWORD` / `192.168.1.100` 占位符，提交后本地恢复现场值。
+3. **编码**：`.c/.h` 用 GBK + CRLF、无 BOM；`.md` 用 UTF-8。
+4. **注释**：每个自写函数写中文函数头注释，包含功能、参数、返回、调用上下文、实现来源。
+5. **不改**：`libraries/`、`.cproject`、`.project`、链接脚本；确需修改先商讨。
+6. **提交信息**：英文 Conventional Commits，如 `feat: add servo calibration`；提交前先确认信息。
+7. **push**：必须由本人明确同意；推送前确认远端为私有仓库。
+8. **验证**：提交前 Clean → Build，0 error；实测现象写入 `docs/test/`。
 
 ## 重要日志
 

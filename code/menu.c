@@ -4,6 +4,8 @@
 #include "wifi.h"
 #include "motor.h"
 #include "settings.h"
+#include "servo.h"
+#include "leg_test.h"
 
 #define MENU_ITEM_NONE          (0xFF)  // 无子页
 #define MENU_STACK_MAX          (4)     // 返回栈深度
@@ -62,7 +64,13 @@ enum
     PAGE_MOTOR,         // 电机控制列表
     PAGE_MOTOR_PARAM,   // 电机参数
     PAGE_MOTOR_STATUS,  // 电机状态
-    PAGE_TEST,          // 开环测试
+    PAGE_WHEEL_LEG,     // 轮腿功能列表
+    PAGE_WHEEL_LEG_SEQ, // 四条腿依次测试
+    PAGE_WHEEL_LEG_PAIR,// 左右两两测试
+    PAGE_WHEEL_LEG_TRIM,// 零偏纠正
+    PAGE_TEST,          // 测试菜单（Servo / Wheel）
+    PAGE_TEST_SERVO,    // 舵机测试
+    PAGE_TEST_WHEEL,    // 轮子开环测试
     PAGE_ABOUT,
     PAGE_COUNT
 };
@@ -84,6 +92,16 @@ static void menu_test_both_reverse(void);
 static void menu_test_stop(void);
 static void menu_test_tick(void);
 static uint8_t menu_test_key(uint8_t event);
+static void menu_servo_draw(void);
+static void menu_servo_tick(void);
+static uint8_t menu_servo_key(uint8_t event);
+static void menu_servo_trim_draw(void);
+static void menu_servo_trim_tick(void);
+static uint8_t menu_servo_trim_key(uint8_t event);
+static void menu_leg_seq_draw(void);
+static void menu_leg_pair_draw(void);
+static void menu_leg_test_tick(void);
+static uint8_t menu_leg_test_key(uint8_t event);
 static void menu_motor_start(void);
 static void menu_motor_pause(void);
 static void menu_motor_list_tick(void);
@@ -100,6 +118,7 @@ static const menu_item_t root_items[] =
     {"IMU",   MENU_ITEM_SUBMENU, PAGE_IMU,   NULL},
     {"WiFi",  MENU_ITEM_SUBMENU, PAGE_WIFI,  NULL},
     {"Motor", MENU_ITEM_SUBMENU, PAGE_MOTOR, NULL},
+    {"WheelLeg", MENU_ITEM_SUBMENU, PAGE_WHEEL_LEG, NULL},
     {"TEST",  MENU_ITEM_SUBMENU, PAGE_TEST,  NULL},
     {"About", MENU_ITEM_SUBMENU, PAGE_ABOUT, NULL},
 };
@@ -119,7 +138,20 @@ static const menu_item_t motor_items[] =
     {"Pause",     MENU_ITEM_ACTION,  MENU_ITEM_NONE,    menu_motor_pause},
 };
 
-static const menu_item_t test_items[] =
+static const menu_item_t wheel_leg_items[] =
+{
+    {"Seq Test",  MENU_ITEM_SUBMENU, PAGE_WHEEL_LEG_SEQ,  NULL},
+    {"Pair Test", MENU_ITEM_SUBMENU, PAGE_WHEEL_LEG_PAIR, NULL},
+    {"Trim",      MENU_ITEM_SUBMENU, PAGE_WHEEL_LEG_TRIM, NULL},
+};
+
+static const menu_item_t test_menu_items[] =
+{
+    {"Servo Test", MENU_ITEM_SUBMENU, PAGE_TEST_SERVO, NULL},
+    {"Wheel Test", MENU_ITEM_SUBMENU, PAGE_TEST_WHEEL, NULL},
+};
+
+static const menu_item_t wheel_test_items[] =
 {
     {"BUTTON1 L+15%",   MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_test_left_forward},
     {"BUTTON2 R+15%",   MENU_ITEM_ACTION, MENU_ITEM_NONE, menu_test_right_forward},
@@ -130,7 +162,7 @@ static const menu_item_t test_items[] =
 
 static const menu_page_t menu_pages[PAGE_COUNT] =
 {
-    {"WheelLeg", root_items, 5, NULL, NULL, NULL, NULL},
+    {"WheelLeg", root_items, 6, NULL, NULL, NULL, NULL},
     {"IMU", NULL, 0, menu_imu_draw, menu_imu_tick, NULL, NULL},
     {"WiFi", wifi_items, 3, NULL, menu_wifi_list_tick, NULL, NULL},
     {"WiFi Status", NULL, 0, menu_wifi_draw, menu_wifi_tick, NULL, NULL},
@@ -138,7 +170,13 @@ static const menu_page_t menu_pages[PAGE_COUNT] =
     {"Motor", motor_items, 4, NULL, menu_motor_list_tick, NULL, menu_motor_list_key},
     {"Motor Parameter", NULL, 0, menu_motor_param_draw, menu_motor_param_tick, NULL, menu_motor_param_key},
     {"Motor Status", NULL, 0, menu_motor_status_draw, menu_motor_status_tick, NULL, NULL},
-    {"TEST", test_items, 5, NULL, menu_test_tick, NULL, menu_test_key},
+    {"WheelLeg", wheel_leg_items, 3, NULL, NULL, NULL, NULL},
+    {"Seq Test", NULL, 0, menu_leg_seq_draw, menu_leg_test_tick, NULL, menu_leg_test_key},
+    {"Pair Test", NULL, 0, menu_leg_pair_draw, menu_leg_test_tick, NULL, menu_leg_test_key},
+    {"Trim", NULL, 0, menu_servo_trim_draw, menu_servo_trim_tick, NULL, menu_servo_trim_key},
+    {"TEST", test_menu_items, 2, NULL, NULL, NULL, NULL},
+    {"Servo Test", NULL, 0, menu_servo_draw, menu_servo_tick, NULL, menu_servo_key},
+    {"Wheel Test", wheel_test_items, 5, NULL, menu_test_tick, NULL, menu_test_key},
     {"About", NULL, 0, menu_about_draw, NULL, NULL, NULL},
 };
 
@@ -158,6 +196,10 @@ static uint8_t g_long_delay[2];     // 长按延迟计数 0=UP 1=DOWN
 static uint8_t g_long_repeat[2];    // 长按重复节流
 static int16_t g_motor_param_duty = SETTINGS_MOTOR_DUTY_DEFAULT;  // 电机速度参数
 static uint8_t g_motor_run;         // 1=Start 已运行，Pause/退出清零
+static uint8_t g_servo_channel;     // Servo Test 当前通道 0~3
+static uint8_t g_servo_long_used[2]; // 长按只判定一次 0=UP 1=DOWN
+static uint8_t g_trim_channel;      // Servo Trim 当前通道 0~3
+static uint8_t g_trim_long_used[2]; // Servo Trim 长按只判定一次
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     About 页整页绘制
@@ -593,6 +635,394 @@ static uint8_t menu_test_key(uint8_t event)
     }
 
     return 0;
+}
+
+static const char *const servo_label[SERVO_COUNT] = {"LF", "RF", "LB", "RB"};
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Servo Test 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Servo Test 页时由菜单框架调用
+// 备注信息     清屏并画出四路角度、当前通道和按键提示；
+//              进入页面时通道回到 0、长按标志清零。
+// 实现来源     混合：screen_*（自写屏幕封装）+ servo_get_angle（自写舵机模块）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_servo_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Servo Test");
+    g_servo_channel = 0;
+    g_servo_long_used[0] = 0;
+    g_servo_long_used[1] = 0;
+    menu_servo_tick();
+    screen_clear_line(14);
+    screen_show_line(14, "K1/2:2/10 K3:CH K4:CEN");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Servo Test 页数值刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Servo Test 页 tick 中调用
+// 备注信息     只刷新第 2~4 行，约 100 ms 一次；显示的是命令角度。
+// 实现来源     自写：servo_get_angle + screen_clear_line/screen_show_line
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_servo_tick(void)
+{
+    char text[32];
+
+    snprintf(text, sizeof(text), "LF:%3d RF:%3d",
+             (int)(servo_get_angle(SERVO_LF) + 0.5f),
+             (int)(servo_get_angle(SERVO_RF) + 0.5f));
+    screen_clear_line(2);
+    screen_show_line(2, text);
+
+    snprintf(text, sizeof(text), "LB:%3d RB:%3d",
+             (int)(servo_get_angle(SERVO_LB) + 0.5f),
+             (int)(servo_get_angle(SERVO_RB) + 0.5f));
+    screen_clear_line(3);
+    screen_show_line(3, text);
+
+    snprintf(text, sizeof(text), "CH:%s", servo_label[g_servo_channel]);
+    screen_clear_line(4);
+    screen_show_line(4, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Servo Test 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     KEY1/KEY2 短按 -/+2 度，长按首次再 -/+8 度，
+//              一次完整长按总变化 10 度；长按重复事件只执行一次。
+//              KEY3 切通道，KEY4 四路回中并返回 TEST。
+// 实现来源     混合：servo_set_angle/servo_center_all（自写舵机模块）
+//              + menu_go_back（自写菜单）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_servo_key(uint8_t event)
+{
+    servo_id_enum id = (servo_id_enum)g_servo_channel;
+
+    if (event & MENU_EVENT_UP)
+    {
+        g_servo_long_used[0] = 0;
+        servo_set_angle(id, servo_get_angle(id) - 2.0f);
+    }
+
+    if (event & MENU_EVENT_UP_LONG)
+    {
+        if (g_servo_long_used[0] == 0)
+        {
+            g_servo_long_used[0] = 1;
+            servo_set_angle(id, servo_get_angle(id) - 8.0f);
+        }
+    }
+
+    if (event & MENU_EVENT_DOWN)
+    {
+        g_servo_long_used[1] = 0;
+        servo_set_angle(id, servo_get_angle(id) + 2.0f);
+    }
+
+    if (event & MENU_EVENT_DOWN_LONG)
+    {
+        if (g_servo_long_used[1] == 0)
+        {
+            g_servo_long_used[1] = 1;
+            servo_set_angle(id, servo_get_angle(id) + 8.0f);
+        }
+    }
+
+    if (event & MENU_EVENT_OK)
+    {
+        g_servo_channel = (uint8_t)((g_servo_channel + 1) % SERVO_COUNT);
+    }
+
+    if (event & MENU_EVENT_BACK)
+    {
+        servo_center_all();
+        menu_go_back();
+        return 1;
+    }
+
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     零偏值格式化为带符号文本
+// 参数说明     buf         输出缓冲
+// 参数说明     len         缓冲长度
+// 参数说明     trim        零偏，单位度
+// 返回参数     void
+// 使用示例     menu_servo_trim_text(text, sizeof(text), servo_get_trim(SERVO_LF));
+// 备注信息     嵌入式 snprintf 不一定支持 %f，这里换算成 0.1 度整数再手拼，
+//              输出形如 "-2.0"、"+64.0"。只在本文件 Servo Trim 页使用。
+// 实现来源     自写：整数拆分 + snprintf("%d")
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_servo_trim_text(char *buf, uint16 len, float trim)
+{
+    int32_t t10;
+    int32_t whole;
+    int32_t frac;
+
+    t10 = (int32_t)(trim * 10.0f + ((trim >= 0.0f) ? 0.5f : -0.5f));
+    whole = t10 / 10;
+    frac = t10 % 10;
+
+    if (frac < 0)
+    {
+        frac = -frac;
+    }
+
+    if (t10 >= 0)
+    {
+        snprintf(buf, len, "+%d.%d", (int)whole, (int)frac);
+    }
+    else
+    {
+        snprintf(buf, len, "-%d.%d", (int)(-whole), (int)frac);
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Servo Trim 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 WheelLeg → Trim 时由菜单框架调用
+// 备注信息     清屏、标题、四路回逻辑 90 度并刷新零偏显示；
+//              进入页面时四条腿会走到各自当前 trim 对应的机械零点。
+// 实现来源     混合：screen_*（自写屏幕封装）+ servo_set_all/servo_get_trim（自写舵机模块）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_servo_trim_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Servo Trim");
+    g_trim_channel = 0;
+    g_trim_long_used[0] = 0;
+    g_trim_long_used[1] = 0;
+    servo_set_all(SERVO_ANGLE_CENTER, SERVO_ANGLE_CENTER,
+                  SERVO_ANGLE_CENTER, SERVO_ANGLE_CENTER);
+    menu_servo_trim_tick();
+    screen_clear_line(14);
+    screen_show_line(14, "K1/2:0.5 K3:CH K4:SAVE");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Servo Trim 页数值刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Servo Trim 页 tick 中调用
+// 备注信息     第 2~3 行显示四路 trim，第 4 行显示当前通道和 90 度时的实际输出角。
+//              约 100 ms 刷新一次；显示的是 RAM 中的当前值，保存前未写入 Flash。
+// 实现来源     自写：servo_get_trim + menu_servo_trim_text + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_servo_trim_tick(void)
+{
+    char text[32];
+    char t1[8];
+    char t2[8];
+    int out;
+
+    menu_servo_trim_text(t1, sizeof(t1), servo_get_trim(SERVO_LF));
+    menu_servo_trim_text(t2, sizeof(t2), servo_get_trim(SERVO_RF));
+    snprintf(text, sizeof(text), "LF:%s RF:%s", t1, t2);
+    screen_clear_line(2);
+    screen_show_line(2, text);
+
+    menu_servo_trim_text(t1, sizeof(t1), servo_get_trim(SERVO_LB));
+    menu_servo_trim_text(t2, sizeof(t2), servo_get_trim(SERVO_RB));
+    snprintf(text, sizeof(text), "LB:%s RB:%s", t1, t2);
+    screen_clear_line(3);
+    screen_show_line(3, text);
+
+    out = (int)(SERVO_ANGLE_CENTER + servo_get_trim((servo_id_enum)g_trim_channel) + 0.5f);
+    snprintf(text, sizeof(text), "CH:%s OUT:%d", servo_label[g_trim_channel], out);
+    screen_clear_line(4);
+    screen_show_line(4, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Servo Trim 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     KEY1/KEY2 短按 -/+0.5 度，长按首次再 -/+5 度；
+//              每次修改后把当前通道重新发到逻辑 90 度，腿随之移动。
+//              KEY3 切通道，KEY4 保存到 DFlash 第 1 页并返回 WheelLeg。
+// 实现来源     混合：servo_set_trim/servo_set_angle/servo_trim_save（自写舵机模块）
+//              + menu_go_back（自写菜单）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_servo_trim_key(uint8_t event)
+{
+    servo_id_enum id = (servo_id_enum)g_trim_channel;
+    float trim;
+
+    if (event & MENU_EVENT_UP)
+    {
+        g_trim_long_used[0] = 0;
+        trim = servo_get_trim(id) - 0.5f;
+        servo_set_trim(id, trim);
+        servo_set_angle(id, SERVO_ANGLE_CENTER);
+    }
+
+    if (event & MENU_EVENT_UP_LONG)
+    {
+        if (g_trim_long_used[0] == 0)
+        {
+            g_trim_long_used[0] = 1;
+            trim = servo_get_trim(id) - 5.0f;
+            servo_set_trim(id, trim);
+            servo_set_angle(id, SERVO_ANGLE_CENTER);
+        }
+    }
+
+    if (event & MENU_EVENT_DOWN)
+    {
+        g_trim_long_used[1] = 0;
+        trim = servo_get_trim(id) + 0.5f;
+        servo_set_trim(id, trim);
+        servo_set_angle(id, SERVO_ANGLE_CENTER);
+    }
+
+    if (event & MENU_EVENT_DOWN_LONG)
+    {
+        if (g_trim_long_used[1] == 0)
+        {
+            g_trim_long_used[1] = 1;
+            trim = servo_get_trim(id) + 5.0f;
+            servo_set_trim(id, trim);
+            servo_set_angle(id, SERVO_ANGLE_CENTER);
+        }
+    }
+
+    if (event & MENU_EVENT_OK)
+    {
+        g_trim_channel = (uint8_t)((g_trim_channel + 1) % SERVO_COUNT);
+    }
+
+    if (event & MENU_EVENT_BACK)
+    {
+        screen_clear_line(14);
+        screen_show_line(14, "Saving...");
+        servo_trim_save();
+        menu_go_back();
+        return 1;
+    }
+
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Seq Test 页整页绘制并启动四条腿依次测试
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 WheelLeg -> Seq Test 时由菜单框架调用
+// 备注信息     清屏、标题、启动 LEG_TEST_SEQ 并显示初始状态。
+//              进入页面时四路先回逻辑 90 度，然后 LF->LB->RF->RB 依次动作。
+// 实现来源     混合：screen_*（自写屏幕封装）+ leg_test_start（自写测试模块）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_leg_seq_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Seq Test");
+    leg_test_start(LEG_TEST_SEQ);
+    menu_leg_test_tick();
+    screen_clear_line(14);
+    screen_show_line(14, "KEY4: Stop");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Pair Test 页整页绘制并启动左右两两测试
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 WheelLeg -> Pair Test 时由菜单框架调用
+// 备注信息     清屏、标题、启动 LEG_TEST_PAIR 并显示初始状态。
+//              左侧 LF+LB 先做完整套动作，停 1 s 后右侧 RF+RB 再做，最后四路一起回中。
+// 实现来源     混合：screen_*（自写屏幕封装）+ leg_test_start（自写测试模块）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_leg_pair_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Pair Test");
+    leg_test_start(LEG_TEST_PAIR);
+    menu_leg_test_tick();
+    screen_clear_line(14);
+    screen_show_line(14, "KEY4: Stop");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     轮腿测试页状态刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Seq Test / Pair Test 页 tick 中调用
+// 备注信息     第 2 行显示当前腿/侧和动作序号，第 3 行显示角度和速度，
+//              第 4 行显示 RUN/WAIT/DONE；约 100 ms 刷新一次。
+// 实现来源     自写：leg_test_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_leg_test_tick(void)
+{
+    leg_test_status_t st;
+    char text[32];
+    const char *state;
+
+    leg_test_get_status(&st);
+
+    if (st.mode == LEG_TEST_SEQ)
+    {
+        snprintf(text, sizeof(text), "Leg:%s Act:%d",
+                 servo_label[st.leg], (int)st.action + 1);
+    }
+    else
+    {
+        snprintf(text, sizeof(text), "Side:%s Act:%d",
+                 (st.leg == 0) ? "L" : "R", (int)st.action + 1);
+    }
+    screen_clear_line(2);
+    screen_show_line(2, text);
+
+    snprintf(text, sizeof(text), "Ang:%d Spd:%d",
+             (int)(st.angle + 0.5f), (int)(st.speed + 0.5f));
+    screen_clear_line(3);
+    screen_show_line(3, text);
+
+    if (st.done)
+    {
+        state = "DONE";
+    }
+    else if (st.waiting)
+    {
+        state = "WAIT";
+    }
+    else
+    {
+        state = "RUN";
+    }
+
+    snprintf(text, sizeof(text), "State:%s", state);
+    screen_clear_line(4);
+    screen_show_line(4, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     轮腿测试页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     只处理 KEY4：停止测试并返回 WheelLeg；其它按键忽略。
+//              停止时舵机保持当前角度，不回中。
+// 实现来源     混合：leg_test_stop（自写测试模块）+ menu_go_back（自写菜单）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_leg_test_key(uint8_t event)
+{
+    if (event & MENU_EVENT_BACK)
+    {
+        leg_test_stop();
+        menu_go_back();
+        return 1;
+    }
+
+    return 1;
 }
 
 //-------------------------------------------------------------------------------------------------------------------
