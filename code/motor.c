@@ -6,7 +6,6 @@
  */
 
 #include "motor.h"
-#include "wifi_scope.h"
 
 static uint8_t g_tx_buffer[7];          // 发送缓冲
 static uint8_t g_rx_buffer[7];          // 接收缓冲
@@ -166,7 +165,7 @@ void motor_test_run(int16_t left, int16_t right, uint32_t duration_ms)
 // 返回参数     void
 // 使用示例     在主循环中调用 motor_poll();
 // 备注信息     每 10ms 发送一次 0x01 占空比；测试运行到期自动归零；
-//              超过 100ms 没收到速度帧置 online=0；把左右速度写入 WiFi 示波器通道 6/7。
+//              超过 100ms 没收到速度帧置 online=0。
 //              只在主循环调用；内部 uart_write_buffer 阻塞约 152us。
 // 实现来源     混合：uart_write_buffer / system_getval_ms（逐飞库）+ 周期调度与超时（自写）
 //-------------------------------------------------------------------------------------------------------------------
@@ -192,8 +191,6 @@ void motor_poll(void)
         g_motor.online = 0;
     }
 
-    wifi_scope_set(6, (float)g_motor.left_speed);
-    wifi_scope_set(7, (float)g_motor.right_speed);
 }
 
 //-------------------------------------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@
 
 #include "wifi_scope.h"
 #include "imu.h"
+#include "balance.h"
 
 // CPU0 写、CPU1 读，放默认 .bss（CPU0 DSPR，非缓存，两核看到同一份数据）。
 static volatile float g_scope_data[WIFI_SCOPE_CHANNEL_NUM];
@@ -18,26 +19,55 @@ static uint32_t g_scope_last_send_ms;                        // 上次发送时刻，单
 #pragma section all restore
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     采集参数到共享数组
+// 函数简介     采集 PID 调参参数到共享数组
 // 参数说明     void
 // 返回参数     void
 // 使用示例     在 CPU0 主循环中调用 wifi_scope_poll();
-// 备注信息     只在 CPU0 调用。读取 IMU 快照并写入 0~5 通道；6~7 通道留给 wifi_scope_set()。
-//              参数映射集中在下方几行，要换传递内容只改这里。
-// 实现来源     混合：imu_get_data（自写模块）+ 参数映射（自写）
+// 备注信息     只在 CPU0 调用。通道映射：
+//              0=Run(0/1), 1=Pitch(deg), 2=Target(deg), 3=Rate(deg/s),
+//              4=Duty(%), 5=P(%), 6=D(%), 7=I(%)。
+//              P/D/I 已乘 Dir、未限幅；Duty 已乘 Dir、已限幅；未使能时 4~7 为 0。
+// 实现来源     混合：imu_get_data / balance_get_status / balance_get_param（自写）
+//              + 参数映射（自写）
 //-------------------------------------------------------------------------------------------------------------------
 void wifi_scope_poll(void)
 {
     imu_data_t imu;
+    balance_status_t st;
+    balance_param_t param;
+    float error;
+    float p_term;
+    float d_term;
+    float i_term;
 
     imu_get_data(&imu);
+    balance_get_status(&st);
+    balance_get_param(&param);
 
-    g_scope_data[0] = imu.acc[0];   // AX，单位 m/s2
-    g_scope_data[1] = imu.acc[1];   // AY，单位 m/s2
-    g_scope_data[2] = imu.acc[2];   // AZ，单位 m/s2
-    g_scope_data[3] = imu.gyro[0];  // GX，单位 deg/s
-    g_scope_data[4] = imu.gyro[1];  // GY，单位 deg/s
-    g_scope_data[5] = imu.gyro[2];  // GZ，单位 deg/s
+    g_scope_data[0] = st.enabled ? 1.0f : 0.0f;
+    g_scope_data[1] = imu.pitch;
+    g_scope_data[2] = param.target;
+    g_scope_data[3] = imu.pitch_rate;
+
+    if (st.enabled)
+    {
+        error = imu.pitch - param.target;
+        p_term = (float)param.dir * param.kp * error / 100.0f;
+        d_term = (float)param.dir * param.kd * imu.pitch_rate / 100.0f;
+        i_term = (float)param.dir * param.ki * st.integral / 100.0f;
+
+        g_scope_data[4] = (float)st.duty / 100.0f;
+        g_scope_data[5] = p_term;
+        g_scope_data[6] = d_term;
+        g_scope_data[7] = i_term;
+    }
+    else
+    {
+        g_scope_data[4] = 0.0f;
+        g_scope_data[5] = 0.0f;
+        g_scope_data[6] = 0.0f;
+        g_scope_data[7] = 0.0f;
+    }
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -84,22 +114,4 @@ void wifi_scope_task(void)
     }
 
     seekfree_assistant_oscilloscope_send(&g_scope_config);
-}
-
-//-------------------------------------------------------------------------------------------------------------------
-// 函数简介     设置指定通道的参数值
-// 参数说明     channel     通道号，0~WIFI_SCOPE_CHANNEL_NUM-1，超出范围忽略
-// 参数说明     value       要显示的值
-// 返回参数     void
-// 使用示例     wifi_scope_set(6, pid_output);
-// 备注信息     只在 CPU0 调用。用于以后接入电机速度、角度、PID 输出等控制量；
-//              wifi_scope_poll() 会覆盖 0~5 通道，扩展量建议用 6~7。
-// 实现来源     自写：共享数组写入
-//-------------------------------------------------------------------------------------------------------------------
-void wifi_scope_set(uint8_t channel, float value)
-{
-    if (channel < WIFI_SCOPE_CHANNEL_NUM)
-    {
-        g_scope_data[channel] = value;
-    }
 }

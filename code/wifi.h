@@ -4,9 +4,9 @@
 #include "zf_common_headfile.h"
 
 /* ---------------- 现场配置：换热点或换电脑时必须修改 ---------------- */
-#define WIFI_SSID               "YOUR_WIFI_SSID"        // 热点名称，现场修改
-#define WIFI_PASSWORD           "YOUR_WIFI_PASSWORD"    // 热点密码，无密码时改成 NULL
-#define WIFI_TARGET_IP          "192.168.1.100"         // 电脑无线网卡 IP（逐飞助手 TCP Server），现场修改
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#define WIFI_TARGET_IP "192.168.1.100"
 #define WIFI_TARGET_PORT        "8080"                  // 逐飞助手 TCP 监听端口
 #define WIFI_LOCAL_PORT         "6666"                  // 模块本机端口
 

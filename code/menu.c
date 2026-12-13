@@ -6,6 +6,7 @@
 #include "settings.h"
 #include "servo.h"
 #include "leg_test.h"
+#include "balance.h"
 
 #define MENU_ITEM_NONE          (0xFF)  // 无子页
 #define MENU_STACK_MAX          (4)     // 返回栈深度
@@ -64,6 +65,9 @@ enum
     PAGE_MOTOR,         // 电机控制列表
     PAGE_MOTOR_PARAM,   // 电机参数
     PAGE_MOTOR_STATUS,  // 电机状态
+    PAGE_CONTROL,       // 平衡控制列表
+    PAGE_CONTROL_STATUS,// 平衡状态
+    PAGE_CONTROL_PARAM, // 平衡参数
     PAGE_WHEEL_LEG,     // 轮腿功能列表
     PAGE_WHEEL_LEG_SEQ, // 四条腿依次测试
     PAGE_WHEEL_LEG_PAIR,// 左右两两测试
@@ -102,6 +106,17 @@ static void menu_leg_seq_draw(void);
 static void menu_leg_pair_draw(void);
 static void menu_leg_test_tick(void);
 static uint8_t menu_leg_test_key(uint8_t event);
+static void menu_control_start(void);
+static void menu_control_stop(void);
+static void menu_control_draw(void);
+static void menu_control_tick(void);
+static uint8_t menu_control_key(uint8_t event);
+static void menu_control_status_draw(void);
+static void menu_control_status_tick(void);
+static void menu_control_param_draw(void);
+static void menu_control_param_tick(void);
+static void menu_control_param_step(int8_t dir, uint8_t long_step);
+static uint8_t menu_control_param_key(uint8_t event);
 static void menu_motor_start(void);
 static void menu_motor_pause(void);
 static void menu_motor_list_tick(void);
@@ -115,11 +130,12 @@ static void menu_motor_status_tick(void);
 
 static const menu_item_t root_items[] =
 {
-    {"IMU",   MENU_ITEM_SUBMENU, PAGE_IMU,   NULL},
+    {"Control", MENU_ITEM_SUBMENU, PAGE_CONTROL, NULL},
     {"WiFi",  MENU_ITEM_SUBMENU, PAGE_WIFI,  NULL},
-    {"Motor", MENU_ITEM_SUBMENU, PAGE_MOTOR, NULL},
     {"WheelLeg", MENU_ITEM_SUBMENU, PAGE_WHEEL_LEG, NULL},
+    {"Motor", MENU_ITEM_SUBMENU, PAGE_MOTOR, NULL},
     {"TEST",  MENU_ITEM_SUBMENU, PAGE_TEST,  NULL},
+    {"IMU",   MENU_ITEM_SUBMENU, PAGE_IMU,   NULL},
     {"About", MENU_ITEM_SUBMENU, PAGE_ABOUT, NULL},
 };
 
@@ -136,6 +152,14 @@ static const menu_item_t motor_items[] =
     {"Status",    MENU_ITEM_SUBMENU, PAGE_MOTOR_STATUS, NULL},
     {"Start",     MENU_ITEM_ACTION,  MENU_ITEM_NONE,    menu_motor_start},
     {"Pause",     MENU_ITEM_ACTION,  MENU_ITEM_NONE,    menu_motor_pause},
+};
+
+static const menu_item_t control_items[] =
+{
+    {"Start",  MENU_ITEM_ACTION,  MENU_ITEM_NONE,      menu_control_start},
+    {"Stop",   MENU_ITEM_ACTION,  MENU_ITEM_NONE,      menu_control_stop},
+    {"Status", MENU_ITEM_SUBMENU, PAGE_CONTROL_STATUS, NULL},
+    {"Param",  MENU_ITEM_SUBMENU, PAGE_CONTROL_PARAM,  NULL},
 };
 
 static const menu_item_t wheel_leg_items[] =
@@ -162,7 +186,7 @@ static const menu_item_t wheel_test_items[] =
 
 static const menu_page_t menu_pages[PAGE_COUNT] =
 {
-    {"WheelLeg", root_items, 6, NULL, NULL, NULL, NULL},
+    {"WheelLeg", root_items, 7, NULL, NULL, NULL, NULL},
     {"IMU", NULL, 0, menu_imu_draw, menu_imu_tick, NULL, NULL},
     {"WiFi", wifi_items, 3, NULL, menu_wifi_list_tick, NULL, NULL},
     {"WiFi Status", NULL, 0, menu_wifi_draw, menu_wifi_tick, NULL, NULL},
@@ -170,6 +194,9 @@ static const menu_page_t menu_pages[PAGE_COUNT] =
     {"Motor", motor_items, 4, NULL, menu_motor_list_tick, NULL, menu_motor_list_key},
     {"Motor Parameter", NULL, 0, menu_motor_param_draw, menu_motor_param_tick, NULL, menu_motor_param_key},
     {"Motor Status", NULL, 0, menu_motor_status_draw, menu_motor_status_tick, NULL, NULL},
+    {"Control", control_items, 4, menu_control_draw, menu_control_tick, NULL, menu_control_key},
+    {"Control Status", NULL, 0, menu_control_status_draw, menu_control_status_tick, NULL, NULL},
+    {"Control Param", NULL, 0, menu_control_param_draw, menu_control_param_tick, NULL, menu_control_param_key},
     {"WheelLeg", wheel_leg_items, 3, NULL, NULL, NULL, NULL},
     {"Seq Test", NULL, 0, menu_leg_seq_draw, menu_leg_test_tick, NULL, menu_leg_test_key},
     {"Pair Test", NULL, 0, menu_leg_pair_draw, menu_leg_test_tick, NULL, menu_leg_test_key},
@@ -200,6 +227,9 @@ static uint8_t g_servo_channel;     // Servo Test 当前通道 0~3
 static uint8_t g_servo_long_used[2]; // 长按只判定一次 0=UP 1=DOWN
 static uint8_t g_trim_channel;      // Servo Trim 当前通道 0~3
 static uint8_t g_trim_long_used[2]; // Servo Trim 长按只判定一次
+static balance_param_t g_control_param; // Control Param 编辑副本
+static uint8_t g_control_param_index;   // 当前字段 0~7
+static uint8_t g_control_long_used[2];  // Control Param 长按只判定一次
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     About 页整页绘制
@@ -541,6 +571,7 @@ static uint8_t menu_wifi_ip_key(uint8_t event)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_test_left_forward(void)
 {
+    balance_stop();
     motor_test_run(1500, 0, 2000);
 }
 
@@ -554,6 +585,7 @@ static void menu_test_left_forward(void)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_test_right_forward(void)
 {
+    balance_stop();
     motor_test_run(0, 1500, 2000);
 }
 
@@ -567,6 +599,7 @@ static void menu_test_right_forward(void)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_test_both_forward(void)
 {
+    balance_stop();
     motor_test_run(1500, 1500, 2000);
 }
 
@@ -580,6 +613,7 @@ static void menu_test_both_forward(void)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_test_both_reverse(void)
 {
+    balance_stop();
     motor_test_run(-1500, -1500, 2000);
 }
 
@@ -593,6 +627,7 @@ static void menu_test_both_reverse(void)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_test_stop(void)
 {
+    balance_stop();
     motor_set_duty(0, 0);
 }
 
@@ -650,6 +685,7 @@ static const char *const servo_label[SERVO_COUNT] = {"LF", "RF", "LB", "RB"};
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_servo_draw(void)
 {
+    balance_stop();
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "Servo Test");
     g_servo_channel = 0;
@@ -796,6 +832,7 @@ static void menu_servo_trim_text(char *buf, uint16 len, float trim)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_servo_trim_draw(void)
 {
+    balance_stop();
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "Servo Trim");
     g_trim_channel = 0;
@@ -924,6 +961,7 @@ static uint8_t menu_servo_trim_key(uint8_t event)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_leg_seq_draw(void)
 {
+    balance_stop();
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "Seq Test");
     leg_test_start(LEG_TEST_SEQ);
@@ -943,6 +981,7 @@ static void menu_leg_seq_draw(void)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_leg_pair_draw(void)
 {
+    balance_stop();
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "Pair Test");
     leg_test_start(LEG_TEST_PAIR);
@@ -1026,6 +1065,453 @@ static uint8_t menu_leg_test_key(uint8_t event)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
+// 函数简介     平衡故障码转短文本
+// 参数说明     fault       故障码
+// 返回参数     const char * 固定字符串，不需要释放
+// 使用示例     menu_control_fault_text(st.fault)
+// 备注信息     0=无,1=IMU,2=电机离线,3=未放平,4=跌倒。
+// 实现来源     自写
+//-------------------------------------------------------------------------------------------------------------------
+static const char *menu_control_fault_text(uint8_t fault)
+{
+    switch (fault)
+    {
+        case 1:  return "IMU";
+        case 2:  return "MOTOR";
+        case 3:  return "LEVEL";
+        case 4:  return "FALL";
+        default: return "NONE";
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control 警告文本
+// 参数说明     warn        警告码，0=无，非 0=速度帧超时
+// 返回参数     const char* 显示文本
+// 使用示例     Status 页 Warn 行
+// 备注信息     运行中速度帧超时不会停机，只在这里提示。
+// 实现来源     自写
+//-------------------------------------------------------------------------------------------------------------------
+static const char *menu_control_warn_text(uint8_t warn)
+{
+    return (warn != 0) ? "MOTOR" : "NONE";
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control 列表页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Control 时由菜单框架调用
+// 备注信息     平衡未运行时先把四路舵机设为 LegAngle（默认 75°），再画列表；
+//              平衡运行中不再动腿，避免查看菜单时改变站姿。
+// 实现来源     混合：servo_set_all（自写舵机模块）+ screen_*（自写屏幕封装）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_draw(void)
+{
+    balance_param_t param;
+    balance_status_t status;
+    uint8_t i;
+
+    balance_get_param(&param);
+    balance_get_status(&status);
+
+    if (!status.enabled)
+    {
+        servo_set_all(param.leg_angle, param.leg_angle,
+                      param.leg_angle, param.leg_angle);
+    }
+
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Control");
+
+    for (i = 0; i < 4; i++)
+    {
+        uint8_t line = (uint8_t)(MENU_LINE_FIRST_ITEM + i);
+
+        if (i == current_index)
+        {
+            screen_show_line_highlight(line, control_items[i].name);
+        }
+        else
+        {
+            screen_clear_line(line);
+            screen_show_line(line, control_items[i].name);
+        }
+    }
+
+    menu_control_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control 列表页状态行刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Control 列表页 tick 中调用
+// 备注信息     第 14 行显示 Pitch/Rate/Duty；有故障时显示故障码。
+// 实现来源     自写：balance_get_status + menu_servo_trim_text + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_tick(void)
+{
+    balance_status_t st;
+    char p[8];
+    char r[8];
+    char text[32];
+
+    balance_get_status(&st);
+    menu_servo_trim_text(p, sizeof(p), st.pitch);
+    menu_servo_trim_text(r, sizeof(r), st.rate);
+
+    if (st.fault != 0)
+    {
+        snprintf(text, sizeof(text), "P:%s R:%s F:%s",
+                 p, r, menu_control_fault_text(st.fault));
+    }
+    else
+    {
+        snprintf(text, sizeof(text), "P:%s R:%s D:%d",
+                 p, r, (int)st.duty);
+    }
+
+    screen_clear_line(14);
+    screen_show_line(14, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control 列表页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     只处理 KEY4：先停平衡再返回根菜单；UP/DOWN/OK 交给默认列表。
+// 实现来源     混合：balance_stop（自写平衡模块）+ menu_go_back（自写菜单）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_control_key(uint8_t event)
+{
+    if (event & MENU_EVENT_BACK)
+    {
+        balance_stop();
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control 按钮：启动平衡
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 Control 列表 Start 项调用
+// 备注信息     先停腿部测试，再 balance_start；失败原因由状态行显示。
+//              Start 不再设置舵机角度，腿姿在进入 Control 页时已应用。
+// 实现来源     混合：leg_test_stop / balance_start（自写）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_start(void)
+{
+    leg_test_stop();
+    balance_start();
+    menu_control_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control 按钮：停止平衡
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 Control 列表 Stop 项调用
+// 备注信息     占空比归零，舵机保持当前角度。
+// 实现来源     混合：balance_stop（自写平衡模块）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_stop(void)
+{
+    balance_stop();
+    menu_control_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control Status 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Control → Status 时调用
+// 备注信息     清屏、标题并立即刷新状态。
+// 实现来源     自写：screen_* + menu_control_status_tick
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_status_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Control Status");
+    menu_control_status_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control Status 页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Control Status 页 tick 中调用
+// 备注信息     显示 State/Pitch/Rate/Duty/Target/Leg/Fault/Warn，约 100ms 刷新。
+// 实现来源     自写：balance_get_status / balance_get_param + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_status_tick(void)
+{
+    balance_status_t st;
+    balance_param_t param;
+    char pitch[8];
+    char rate[8];
+    char target[8];
+    char text[32];
+
+    balance_get_status(&st);
+    balance_get_param(&param);
+    menu_servo_trim_text(pitch, sizeof(pitch), st.pitch);
+    menu_servo_trim_text(rate, sizeof(rate), st.rate);
+    menu_servo_trim_text(target, sizeof(target), param.target);
+
+    screen_clear_line(2);
+    snprintf(text, sizeof(text), "State : %s", st.enabled ? "ON" : "OFF");
+    screen_show_line(2, text);
+
+    screen_clear_line(3);
+    snprintf(text, sizeof(text), "Pitch : %s", pitch);
+    screen_show_line(3, text);
+
+    screen_clear_line(4);
+    snprintf(text, sizeof(text), "Rate  : %s", rate);
+    screen_show_line(4, text);
+
+    screen_clear_line(5);
+    snprintf(text, sizeof(text), "Duty  : %d", (int)st.duty);
+    screen_show_line(5, text);
+
+    screen_clear_line(6);
+    snprintf(text, sizeof(text), "Target: %s", target);
+    screen_show_line(6, text);
+
+    screen_clear_line(7);
+    snprintf(text, sizeof(text), "Leg   : %d", (int)(param.leg_angle + 0.5f));
+    screen_show_line(7, text);
+
+    screen_clear_line(8);
+    snprintf(text, sizeof(text), "Fault : %s", menu_control_fault_text(st.fault));
+    screen_show_line(8, text);
+
+    screen_clear_line(9);
+    snprintf(text, sizeof(text), "Save  : %s", st.loaded ? "LOAD" : "DEF");
+    screen_show_line(9, text);
+
+    screen_clear_line(10);
+    snprintf(text, sizeof(text), "Warn  : %s", menu_control_warn_text(st.warn));
+    screen_show_line(10, text);
+
+    screen_clear_line(14);
+    screen_show_line(14, "KEY4: Back");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control Param 页单行显示
+// 参数说明     index       字段序号
+// 参数说明     line        屏幕行号
+// 参数说明     text        显示文本
+// 返回参数     void
+// 使用示例     内部使用
+// 备注信息     当前选中字段反色，其余字段清行后显示。
+// 实现来源     自写：screen_show_line_highlight / screen_clear_line / screen_show_line
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_param_line(uint8_t index, uint8_t line, const char *text)
+{
+    if (index == g_control_param_index)
+    {
+        screen_show_line_highlight(line, text);
+    }
+    else
+    {
+        screen_clear_line(line);
+        screen_show_line(line, text);
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control Param 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Control → Param 时调用
+// 备注信息     从 balance 模块加载当前参数，选中第 0 项并刷新。
+// 实现来源     混合：balance_get_param（自写平衡模块）+ screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_param_draw(void)
+{
+    balance_get_param(&g_control_param);
+    g_control_param_index = 0;
+    g_control_long_used[0] = 0;
+    g_control_long_used[1] = 0;
+
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Control Param");
+    menu_control_param_tick();
+
+    screen_clear_line(14);
+    screen_show_line(14, "K1/2:+- K3:Next K4:Save&Back");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control Param 页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     每次按键后或 tick 调用
+// 备注信息     显示 Target/Kp/Kd/Ki/LegAngle/DutyMax/Dir 七项。
+// 实现来源     自写：menu_servo_trim_text + snprintf + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_param_tick(void)
+{
+    char t[8];
+    char text[32];
+
+    menu_servo_trim_text(t, sizeof(t), g_control_param.target);
+    snprintf(text, sizeof(text), "Target: %s", t);
+    menu_control_param_line(0, 2, text);
+
+    menu_servo_trim_text(t, sizeof(t), g_control_param.kp);
+    snprintf(text, sizeof(text), "Kp    : %s", t);
+    menu_control_param_line(1, 3, text);
+
+    menu_servo_trim_text(t, sizeof(t), g_control_param.kd);
+    snprintf(text, sizeof(text), "Kd    : %s", t);
+    menu_control_param_line(2, 4, text);
+
+    menu_servo_trim_text(t, sizeof(t), g_control_param.ki);
+    snprintf(text, sizeof(text), "Ki    : %s", t);
+    menu_control_param_line(3, 5, text);
+
+    snprintf(text, sizeof(text), "Leg   : %d", (int)(g_control_param.leg_angle + 0.5f));
+    menu_control_param_line(4, 6, text);
+
+    snprintf(text, sizeof(text), "Dmax  : %d", (int)g_control_param.duty_max);
+    menu_control_param_line(5, 7, text);
+
+    snprintf(text, sizeof(text), "Dir   : %+d", (int)g_control_param.dir);
+    menu_control_param_line(6, 8, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control Param 页步进调整
+// 参数说明     dir          +1=增加，-1=减少
+// 参数说明     long_step    0=短按步长，1=长按步长
+// 返回参数     void
+// 使用示例     menu_control_param_step(1, 0);
+// 备注信息     按当前字段选择步长，修改后交给 balance_set_param 限幅，
+//              再读回显示；LegAngle 不会立即动舵机。
+// 实现来源     混合：balance_set_param / balance_get_param（自写平衡模块）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_control_param_step(int8_t dir, uint8_t long_step)
+{
+    float step;
+
+    switch (g_control_param_index)
+    {
+        case 0:
+            step = long_step ? 1.0f : 0.1f;
+            g_control_param.target += (float)dir * step;
+            break;
+        case 1:
+            step = long_step ? 10.0f : 1.0f;
+            g_control_param.kp += (float)dir * step;
+            break;
+        case 2:
+            step = long_step ? 1.0f : 0.1f;
+            g_control_param.kd += (float)dir * step;
+            break;
+        case 3:
+            step = long_step ? 5.0f : 0.5f;
+            g_control_param.ki += (float)dir * step;
+            break;
+        case 4:
+            step = long_step ? 5.0f : 1.0f;
+            g_control_param.leg_angle += (float)dir * step;
+            break;
+        case 5:
+            step = long_step ? 500.0f : 100.0f;
+            g_control_param.duty_max = (int16_t)((float)g_control_param.duty_max
+                                                 + (float)dir * step);
+            break;
+        case 6:
+        default:
+            if (!long_step)
+            {
+                g_control_param.dir = (int8_t)(-g_control_param.dir);
+            }
+            break;
+    }
+
+    balance_set_param(&g_control_param);
+    balance_get_param(&g_control_param);
+    menu_control_param_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Control Param 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     KEY1(P20_6) 向上=数值增加，KEY2(P20_7) 向下=数值减少，
+//              KEY3 切字段，KEY4 保存并返回；长按只判定一次。
+//              LegAngle 在下次进入 Control 页时应用。
+// 实现来源     混合：balance_set_param / balance_save（自写平衡模块）+ 菜单（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_control_param_key(uint8_t event)
+{
+    if (event & MENU_EVENT_UP)
+    {
+        g_control_long_used[0] = 0;
+        menu_control_param_step(1, 0);
+    }
+
+    if (event & MENU_EVENT_UP_LONG)
+    {
+        if (g_control_long_used[0] == 0)
+        {
+            g_control_long_used[0] = 1;
+            menu_control_param_step(1, 1);
+        }
+    }
+
+    if (event & MENU_EVENT_DOWN)
+    {
+        g_control_long_used[1] = 0;
+        menu_control_param_step(-1, 0);
+    }
+
+    if (event & MENU_EVENT_DOWN_LONG)
+    {
+        if (g_control_long_used[1] == 0)
+        {
+            g_control_long_used[1] = 1;
+            menu_control_param_step(-1, 1);
+        }
+    }
+
+    if (event & MENU_EVENT_OK)
+    {
+        g_control_param_index = (uint8_t)((g_control_param_index + 1) % 7);
+        menu_control_param_tick();
+    }
+
+    if (event & MENU_EVENT_BACK)
+    {
+        screen_clear_line(14);
+        screen_show_line(14, "Saving...");
+        balance_stop();                 /* Flash 写入会阻塞几十毫秒，先停控制 */
+        balance_set_param(&g_control_param);
+        if (balance_save() != 0)
+        {
+            screen_clear_line(14);
+            screen_show_line(14, "SAVE FAIL");
+            return 1;
+        }
+        menu_go_back();
+        return 1;
+    }
+
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
 // 函数简介     Motor 按钮：开始运行
 // 参数说明     void
 // 返回参数     void
@@ -1035,6 +1521,7 @@ static uint8_t menu_leg_test_key(uint8_t event)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_motor_start(void)
 {
+    balance_stop();
     g_motor_run = 1;
     motor_set_duty(g_motor_param_duty, g_motor_param_duty);
 }

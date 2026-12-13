@@ -7,6 +7,8 @@ typedef struct
 {
     float acc[3];       // 车体坐标加速度：X 前 / Y 左 / Z 上，单位 m/s2
     float gyro[3];      // 车体坐标角速度：绕 X / 绕 Y / 绕 Z，单位 deg/s
+    float pitch;        // 车体俯仰角，单位 deg，正=前俯
+    float pitch_rate;   // 车体俯仰角速度，单位 deg/s，正=前俯
     uint8_t ready;      // 1=初始化成功且数据有效，0=初始化失败
 } imu_data_t;
 
