@@ -7,6 +7,8 @@
 #include "servo.h"
 #include "leg_test.h"
 #include "balance.h"
+#include "speed_control.h"
+#include "leg_kinematics.h"
 
 #define MENU_ITEM_NONE          (0xFF)  // 无子页
 #define MENU_STACK_MAX          (4)     // 返回栈深度
@@ -65,9 +67,13 @@ enum
     PAGE_MOTOR,         // 电机控制列表
     PAGE_MOTOR_PARAM,   // 电机参数
     PAGE_MOTOR_STATUS,  // 电机状态
-    PAGE_CONTROL,       // 平衡控制列表
+    PAGE_CONTROL,       // 控制根页：BalanceLoop / SpeedLoop
+    PAGE_CONTROL_BALANCE,// 平衡环列表
+    PAGE_CONTROL_SPEED, // 速度环列表
     PAGE_CONTROL_STATUS,// 平衡状态
     PAGE_CONTROL_PARAM, // 平衡参数
+    PAGE_CONTROL_SPEED_STATUS,// 速度环状态
+    PAGE_CONTROL_SPEED_PARAM, // 速度环参数
     PAGE_WHEEL_LEG,     // 轮腿功能列表
     PAGE_WHEEL_LEG_SEQ, // 四条腿依次测试
     PAGE_WHEEL_LEG_PAIR,// 左右两两测试
@@ -111,12 +117,24 @@ static void menu_control_stop(void);
 static void menu_control_draw(void);
 static void menu_control_tick(void);
 static uint8_t menu_control_key(uint8_t event);
+static void menu_balance_loop_draw(void);
+static uint8_t menu_balance_loop_key(uint8_t event);
+static void menu_speed_forward(void);
+static void menu_speed_stop(void);
+static void menu_speed_loop_tick(void);
+static uint8_t menu_speed_loop_key(uint8_t event);
 static void menu_control_status_draw(void);
 static void menu_control_status_tick(void);
 static void menu_control_param_draw(void);
 static void menu_control_param_tick(void);
 static void menu_control_param_step(int8_t dir, uint8_t long_step);
 static uint8_t menu_control_param_key(uint8_t event);
+static void menu_speed_status_draw(void);
+static void menu_speed_status_tick(void);
+static void menu_speed_param_draw(void);
+static void menu_speed_param_tick(void);
+static void menu_speed_param_step(int8_t dir, uint8_t long_step);
+static uint8_t menu_speed_param_key(uint8_t event);
 static void menu_motor_start(void);
 static void menu_motor_pause(void);
 static void menu_motor_list_tick(void);
@@ -156,10 +174,24 @@ static const menu_item_t motor_items[] =
 
 static const menu_item_t control_items[] =
 {
+    {"BalanceLoop", MENU_ITEM_SUBMENU, PAGE_CONTROL_BALANCE, NULL},
+    {"SpeedLoop",   MENU_ITEM_SUBMENU, PAGE_CONTROL_SPEED,   NULL},
+};
+
+static const menu_item_t balance_loop_items[] =
+{
     {"Start",  MENU_ITEM_ACTION,  MENU_ITEM_NONE,      menu_control_start},
     {"Stop",   MENU_ITEM_ACTION,  MENU_ITEM_NONE,      menu_control_stop},
     {"Status", MENU_ITEM_SUBMENU, PAGE_CONTROL_STATUS, NULL},
     {"Param",  MENU_ITEM_SUBMENU, PAGE_CONTROL_PARAM,  NULL},
+};
+
+static const menu_item_t speed_loop_items[] =
+{
+    {"Forward", MENU_ITEM_ACTION,  MENU_ITEM_NONE,            menu_speed_forward},
+    {"Stop",    MENU_ITEM_ACTION,  MENU_ITEM_NONE,            menu_speed_stop},
+    {"Status",  MENU_ITEM_SUBMENU, PAGE_CONTROL_SPEED_STATUS, NULL},
+    {"Param",   MENU_ITEM_SUBMENU, PAGE_CONTROL_SPEED_PARAM,  NULL},
 };
 
 static const menu_item_t wheel_leg_items[] =
@@ -194,9 +226,13 @@ static const menu_page_t menu_pages[PAGE_COUNT] =
     {"Motor", motor_items, 4, NULL, menu_motor_list_tick, NULL, menu_motor_list_key},
     {"Motor Parameter", NULL, 0, menu_motor_param_draw, menu_motor_param_tick, NULL, menu_motor_param_key},
     {"Motor Status", NULL, 0, menu_motor_status_draw, menu_motor_status_tick, NULL, NULL},
-    {"Control", control_items, 4, menu_control_draw, menu_control_tick, NULL, menu_control_key},
+    {"Control", control_items, 2, menu_control_draw, menu_control_tick, NULL, menu_control_key},
+    {"BalanceLoop", balance_loop_items, 4, menu_balance_loop_draw, menu_control_tick, NULL, menu_balance_loop_key},
+    {"SpeedLoop", speed_loop_items, 4, NULL, menu_speed_loop_tick, NULL, menu_speed_loop_key},
     {"Control Status", NULL, 0, menu_control_status_draw, menu_control_status_tick, NULL, NULL},
     {"Control Param", NULL, 0, menu_control_param_draw, menu_control_param_tick, NULL, menu_control_param_key},
+    {"Speed Status", NULL, 0, menu_speed_status_draw, menu_speed_status_tick, NULL, NULL},
+    {"Speed Param", NULL, 0, menu_speed_param_draw, menu_speed_param_tick, NULL, menu_speed_param_key},
     {"WheelLeg", wheel_leg_items, 3, NULL, NULL, NULL, NULL},
     {"Seq Test", NULL, 0, menu_leg_seq_draw, menu_leg_test_tick, NULL, menu_leg_test_key},
     {"Pair Test", NULL, 0, menu_leg_pair_draw, menu_leg_test_tick, NULL, menu_leg_test_key},
@@ -224,12 +260,11 @@ static uint8_t g_long_repeat[2];    // 长按重复节流
 static int16_t g_motor_param_duty = SETTINGS_MOTOR_DUTY_DEFAULT;  // 电机速度参数
 static uint8_t g_motor_run;         // 1=Start 已运行，Pause/退出清零
 static uint8_t g_servo_channel;     // Servo Test 当前通道 0~3
-static uint8_t g_servo_long_used[2]; // 长按只判定一次 0=UP 1=DOWN
 static uint8_t g_trim_channel;      // Servo Trim 当前通道 0~3
-static uint8_t g_trim_long_used[2]; // Servo Trim 长按只判定一次
-static balance_param_t g_control_param; // Control Param 编辑副本
-static uint8_t g_control_param_index;   // 当前字段 0~7
-static uint8_t g_control_long_used[2];  // Control Param 长按只判定一次
+static balance_param_t g_control_param; // Balance Param 编辑副本
+static speed_control_param_t g_speed_param; // Speed Param 编辑副本
+static uint8_t g_control_param_index;   // 平衡参数字段 0~6
+static uint8_t g_speed_param_index;     // 速度参数字段 0~4
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     About 页整页绘制
@@ -689,8 +724,6 @@ static void menu_servo_draw(void)
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "Servo Test");
     g_servo_channel = 0;
-    g_servo_long_used[0] = 0;
-    g_servo_long_used[1] = 0;
     menu_servo_tick();
     screen_clear_line(14);
     screen_show_line(14, "K1/2:2/10 K3:CH K4:CEN");
@@ -730,7 +763,7 @@ static void menu_servo_tick(void)
 // 参数说明     event       菜单事件位
 // 返回参数     uint8_t     1=已处理，0=未处理
 // 使用示例     由 menu_update() 调用
-// 备注信息     KEY1/KEY2 短按 -/+2 度，长按首次再 -/+8 度，
+// 备注信息     KEY1/KEY2 短按 -/+2 度，长按连续 -/+8 度，
 //              一次完整长按总变化 10 度；长按重复事件只执行一次。
 //              KEY3 切通道，KEY4 四路回中并返回 TEST。
 // 实现来源     混合：servo_set_angle/servo_center_all（自写舵机模块）
@@ -742,32 +775,22 @@ static uint8_t menu_servo_key(uint8_t event)
 
     if (event & MENU_EVENT_UP)
     {
-        g_servo_long_used[0] = 0;
         servo_set_angle(id, servo_get_angle(id) - 2.0f);
     }
 
     if (event & MENU_EVENT_UP_LONG)
     {
-        if (g_servo_long_used[0] == 0)
-        {
-            g_servo_long_used[0] = 1;
-            servo_set_angle(id, servo_get_angle(id) - 8.0f);
-        }
+        servo_set_angle(id, servo_get_angle(id) - 8.0f);
     }
 
     if (event & MENU_EVENT_DOWN)
     {
-        g_servo_long_used[1] = 0;
         servo_set_angle(id, servo_get_angle(id) + 2.0f);
     }
 
     if (event & MENU_EVENT_DOWN_LONG)
     {
-        if (g_servo_long_used[1] == 0)
-        {
-            g_servo_long_used[1] = 1;
-            servo_set_angle(id, servo_get_angle(id) + 8.0f);
-        }
+        servo_set_angle(id, servo_get_angle(id) + 8.0f);
     }
 
     if (event & MENU_EVENT_OK)
@@ -822,6 +845,42 @@ static void menu_servo_trim_text(char *buf, uint16 len, float trim)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
+// 函数简介     速度环参数格式化为两位小数
+// 参数说明     buf         输出缓冲
+// 参数说明     len         缓冲长度
+// 参数说明     value       待显示值
+// 返回参数     void
+// 使用示例     menu_speed_float_text(text, sizeof(text), g_speed_param.kp);
+// 备注信息     嵌入式 snprintf 不一定支持 %f，这里换算成 0.01 整数再手拼，
+//              输出形如 "+0.05"、"-1.20"。只在本文件 Speed 页面使用。
+// 实现来源     自写：整数拆分 + snprintf("%d")
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_float_text(char *buf, uint16 len, float value)
+{
+    int32_t t1000;
+    int32_t whole;
+    int32_t frac;
+
+    t1000 = (int32_t)(value * 1000.0f + ((value >= 0.0f) ? 0.5f : -0.5f));
+    whole = t1000 / 1000;
+    frac = t1000 % 1000;
+
+    if (frac < 0)
+    {
+        frac = -frac;
+    }
+
+    if (t1000 >= 0)
+    {
+        snprintf(buf, len, "+%d.%03d", (int)whole, (int)frac);
+    }
+    else
+    {
+        snprintf(buf, len, "-%d.%03d", (int)(-whole), (int)frac);
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
 // 函数简介     Servo Trim 页整页绘制
 // 参数说明     void
 // 返回参数     void
@@ -836,8 +895,6 @@ static void menu_servo_trim_draw(void)
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "Servo Trim");
     g_trim_channel = 0;
-    g_trim_long_used[0] = 0;
-    g_trim_long_used[1] = 0;
     servo_set_all(SERVO_ANGLE_CENTER, SERVO_ANGLE_CENTER,
                   SERVO_ANGLE_CENTER, SERVO_ANGLE_CENTER);
     menu_servo_trim_tick();
@@ -884,7 +941,7 @@ static void menu_servo_trim_tick(void)
 // 参数说明     event       菜单事件位
 // 返回参数     uint8_t     1=已处理，0=未处理
 // 使用示例     由 menu_update() 调用
-// 备注信息     KEY1/KEY2 短按 -/+0.5 度，长按首次再 -/+5 度；
+// 备注信息     KEY1/KEY2 短按 -/+0.5 度，长按连续 -/+5 度；
 //              每次修改后把当前通道重新发到逻辑 90 度，腿随之移动。
 //              KEY3 切通道，KEY4 保存到 DFlash 第 1 页并返回 WheelLeg。
 // 实现来源     混合：servo_set_trim/servo_set_angle/servo_trim_save（自写舵机模块）
@@ -897,7 +954,6 @@ static uint8_t menu_servo_trim_key(uint8_t event)
 
     if (event & MENU_EVENT_UP)
     {
-        g_trim_long_used[0] = 0;
         trim = servo_get_trim(id) - 0.5f;
         servo_set_trim(id, trim);
         servo_set_angle(id, SERVO_ANGLE_CENTER);
@@ -905,18 +961,13 @@ static uint8_t menu_servo_trim_key(uint8_t event)
 
     if (event & MENU_EVENT_UP_LONG)
     {
-        if (g_trim_long_used[0] == 0)
-        {
-            g_trim_long_used[0] = 1;
-            trim = servo_get_trim(id) - 5.0f;
-            servo_set_trim(id, trim);
-            servo_set_angle(id, SERVO_ANGLE_CENTER);
-        }
+        trim = servo_get_trim(id) - 5.0f;
+        servo_set_trim(id, trim);
+        servo_set_angle(id, SERVO_ANGLE_CENTER);
     }
 
     if (event & MENU_EVENT_DOWN)
     {
-        g_trim_long_used[1] = 0;
         trim = servo_get_trim(id) + 0.5f;
         servo_set_trim(id, trim);
         servo_set_angle(id, SERVO_ANGLE_CENTER);
@@ -924,13 +975,9 @@ static uint8_t menu_servo_trim_key(uint8_t event)
 
     if (event & MENU_EVENT_DOWN_LONG)
     {
-        if (g_trim_long_used[1] == 0)
-        {
-            g_trim_long_used[1] = 1;
-            trim = servo_get_trim(id) + 5.0f;
-            servo_set_trim(id, trim);
-            servo_set_angle(id, SERVO_ANGLE_CENTER);
-        }
+        trim = servo_get_trim(id) + 5.0f;
+        servo_set_trim(id, trim);
+        servo_set_angle(id, SERVO_ANGLE_CENTER);
     }
 
     if (event & MENU_EVENT_OK)
@@ -1098,12 +1145,12 @@ static const char *menu_control_warn_text(uint8_t warn)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control 列表页整页绘制
+// 函数简介     Control 根页整页绘制
 // 参数说明     void
 // 返回参数     void
 // 使用示例     进入 Control 时由菜单框架调用
-// 备注信息     平衡未运行时先把四路舵机设为 LegAngle（默认 75°），再画列表；
-//              平衡运行中不再动腿，避免查看菜单时改变站姿。
+// 备注信息     根页只显示 BalanceLoop / SpeedLoop 两个子页；
+//              平衡未运行时先把四路舵机设为 LegAngle（默认 75 度）。
 // 实现来源     混合：servo_set_all（自写舵机模块）+ screen_*（自写屏幕封装）
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_control_draw(void)
@@ -1124,7 +1171,7 @@ static void menu_control_draw(void)
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "Control");
 
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < 2; i++)
     {
         uint8_t line = (uint8_t)(MENU_LINE_FIRST_ITEM + i);
 
@@ -1143,10 +1190,10 @@ static void menu_control_draw(void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control 列表页状态行刷新
+// 函数简介     Control 状态行刷新
 // 参数说明     void
 // 返回参数     void
-// 使用示例     只在 Control 列表页 tick 中调用
+// 使用示例     只在 Control / BalanceLoop 列表页 tick 中调用
 // 备注信息     第 14 行显示 Pitch/Rate/Duty；有故障时显示故障码。
 // 实现来源     自写：balance_get_status + menu_servo_trim_text + screen_*
 //-------------------------------------------------------------------------------------------------------------------
@@ -1177,17 +1224,18 @@ static void menu_control_tick(void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control 列表页按键处理
+// 函数简介     Control 根页按键处理
 // 参数说明     event       菜单事件位
 // 返回参数     uint8_t     1=已处理，0=未处理
 // 使用示例     由 menu_update() 调用
-// 备注信息     只处理 KEY4：先停平衡再返回根菜单；UP/DOWN/OK 交给默认列表。
-// 实现来源     混合：balance_stop（自写平衡模块）+ menu_go_back（自写菜单）
+// 备注信息     只处理 KEY4：先停速度环和平衡再返回根菜单。
+// 实现来源     混合：speed_control_stop / balance_stop（自写）+ menu_go_back（自写）
 //-------------------------------------------------------------------------------------------------------------------
 static uint8_t menu_control_key(uint8_t event)
 {
     if (event & MENU_EVENT_BACK)
     {
+        speed_control_stop_with_reason(SPEED_STOP_MENU);
         balance_stop();
         menu_go_back();
         return 1;
@@ -1197,12 +1245,74 @@ static uint8_t menu_control_key(uint8_t event)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control 按钮：启动平衡
+// 函数简介     BalanceLoop 列表页整页绘制
 // 参数说明     void
 // 返回参数     void
-// 使用示例     由 Control 列表 Start 项调用
+// 使用示例     进入 Control -> BalanceLoop 时调用
+// 备注信息     平衡未运行时四路舵机设为 LegAngle；列表为 Start/Stop/Status/Param。
+// 实现来源     混合：servo_set_all（自写舵机模块）+ screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_balance_loop_draw(void)
+{
+    balance_param_t param;
+    balance_status_t status;
+    uint8_t i;
+
+    balance_get_param(&param);
+    balance_get_status(&status);
+
+    if (!status.enabled)
+    {
+        servo_set_all(param.leg_angle, param.leg_angle,
+                      param.leg_angle, param.leg_angle);
+    }
+
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "BalanceLoop");
+
+    for (i = 0; i < 4; i++)
+    {
+        uint8_t line = (uint8_t)(MENU_LINE_FIRST_ITEM + i);
+
+        if (i == current_index)
+        {
+            screen_show_line_highlight(line, balance_loop_items[i].name);
+        }
+        else
+        {
+            screen_clear_line(line);
+            screen_show_line(line, balance_loop_items[i].name);
+        }
+    }
+
+    menu_control_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     BalanceLoop 列表页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     只处理 KEY4 返回 Control，不停平衡；UP/DOWN/OK 交给默认列表。
+// 实现来源     混合：menu_go_back（自写菜单）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_balance_loop_key(uint8_t event)
+{
+    if (event & MENU_EVENT_BACK)
+    {
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     BalanceLoop 按钮：启动平衡
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 BalanceLoop 列表 Start 项调用
 // 备注信息     先停腿部测试，再 balance_start；失败原因由状态行显示。
-//              Start 不再设置舵机角度，腿姿在进入 Control 页时已应用。
 // 实现来源     混合：leg_test_stop / balance_start（自写）+ 菜单动作（自写）
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_control_start(void)
@@ -1213,31 +1323,129 @@ static void menu_control_start(void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control 按钮：停止平衡
+// 函数简介     BalanceLoop 按钮：停止平衡
 // 参数说明     void
 // 返回参数     void
-// 使用示例     由 Control 列表 Stop 项调用
-// 备注信息     占空比归零，舵机保持当前角度。
-// 实现来源     混合：balance_stop（自写平衡模块）+ 菜单动作（自写）
+// 使用示例     由 BalanceLoop 列表 Stop 项调用
+// 备注信息     先停速度环再停平衡，占空比归零；舵机保持当前角度。
+// 实现来源     混合：speed_control_stop / balance_stop（自写）+ 菜单动作（自写）
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_control_stop(void)
 {
+    speed_control_stop_with_reason(SPEED_STOP_USER);
     balance_stop();
     menu_control_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     SpeedLoop 按钮：启动前进
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 SpeedLoop 列表 Forward 项调用
+// 备注信息     先启动平衡，成功后启动速度环；任一步失败都不保留速度环。
+//              速度环只动腿，平衡环仍只动轮。
+// 实现来源     混合：leg_test_stop / balance_start / speed_control_start（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_forward(void)
+{
+    leg_test_stop();
+
+    if (balance_start() != 0)
+    {
+        menu_speed_loop_tick();
+        return;
+    }
+
+    if (speed_control_start() != 0)
+    {
+        balance_stop();
+    }
+
+    menu_speed_loop_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     SpeedLoop 按钮：停止速度环
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 SpeedLoop 列表 Stop 项调用
+// 备注信息     停速度环并停平衡，车直接停止，不再进入直立保持。
+// 实现来源     混合：speed_control_stop（自写）+ 菜单动作（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_stop(void)
+{
+    speed_control_stop_with_reason(SPEED_STOP_USER);
+    balance_stop();
+    menu_speed_loop_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     SpeedLoop 列表页状态行刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 SpeedLoop 列表页 tick 中调用
+// 备注信息     第 14 行显示目标速度、实际速度和腿端 x。
+// 实现来源     自写：speed_control_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_loop_tick(void)
+{
+    speed_control_status_t sst;
+    char t_text[8];
+    char a_text[8];
+    char x_text[8];
+    char text[32];
+
+    speed_control_get_status(&sst);
+    menu_servo_trim_text(t_text, sizeof(t_text), sst.target * SPEED_RPM_TO_MMS / 10.0f);
+    menu_servo_trim_text(a_text, sizeof(a_text), sst.actual * SPEED_RPM_TO_MMS / 10.0f);
+    menu_servo_trim_text(x_text, sizeof(x_text), sst.x);
+
+    screen_clear_line(14);
+    if (sst.running)
+    {
+        snprintf(text, sizeof(text), "T:%s A:%s X:%s R:1", t_text, a_text, x_text);
+    }
+    else
+    {
+        snprintf(text, sizeof(text), "T:%s A:%s X:%s R:00%u", t_text, a_text, x_text,
+                 (unsigned)sst.stop_reason);
+    }
+    screen_show_line(14, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     SpeedLoop 列表页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     只处理 KEY4 返回 Control，不停速度环；UP/DOWN/OK 交给默认列表。
+// 实现来源     混合：menu_go_back（自写菜单）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_speed_loop_key(uint8_t event)
+{
+    if (event & MENU_EVENT_BACK)
+    {
+        speed_control_stop_with_reason(SPEED_STOP_MENU);
+        balance_stop();
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
 }
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     Control Status 页整页绘制
 // 参数说明     void
 // 返回参数     void
-// 使用示例     进入 Control → Status 时调用
+// 使用示例     进入 BalanceLoop -> Status 时调用
 // 备注信息     清屏、标题并立即刷新状态。
 // 实现来源     自写：screen_* + menu_control_status_tick
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_control_status_draw(void)
 {
     screen_clear();
-    screen_show_line_highlight(MENU_LINE_TITLE, "Control Status");
+    screen_show_line_highlight(MENU_LINE_TITLE, "Balance Status");
     menu_control_status_tick();
 }
 
@@ -1246,7 +1454,7 @@ static void menu_control_status_draw(void)
 // 参数说明     void
 // 返回参数     void
 // 使用示例     只在 Control Status 页 tick 中调用
-// 备注信息     显示 State/Pitch/Rate/Duty/Target/Leg/Fault/Warn，约 100ms 刷新。
+// 备注信息     显示 State/Pitch/Rate/Duty/Target/Leg/Fault/Save/Warn，约 100ms 刷新。
 // 实现来源     自写：balance_get_status / balance_get_param + screen_*
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_control_status_tick(void)
@@ -1305,7 +1513,69 @@ static void menu_control_status_tick(void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control Param 页单行显示
+// 函数简介     Speed Status 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 SpeedLoop -> Status 时调用
+// 备注信息     清屏、标题并立即刷新状态。
+// 实现来源     自写：screen_* + menu_speed_status_tick
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_status_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Speed Status");
+    menu_speed_status_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Speed Status 页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Speed Status 页 tick 中调用
+// 备注信息     显示 State/SpdT/SpdA/Out/LegX，约 100ms 刷新。
+// 实现来源     自写：speed_control_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_status_tick(void)
+{
+    speed_control_status_t sst;
+    char t_text[8];
+    char a_text[8];
+    char out_text[8];
+    char x_text[8];
+    char text[32];
+
+    speed_control_get_status(&sst);
+    menu_servo_trim_text(t_text, sizeof(t_text), sst.target * SPEED_RPM_TO_MMS / 10.0f);
+    menu_servo_trim_text(a_text, sizeof(a_text), sst.actual * SPEED_RPM_TO_MMS / 10.0f);
+    menu_speed_float_text(out_text, sizeof(out_text), sst.out);
+    menu_speed_float_text(x_text, sizeof(x_text), sst.x);
+
+    screen_clear_line(2);
+    snprintf(text, sizeof(text), "State : %s", sst.enabled ? "ON" : "OFF");
+    screen_show_line(2, text);
+
+    screen_clear_line(3);
+    snprintf(text, sizeof(text), "SpdT  : %s cm/s", t_text);
+    screen_show_line(3, text);
+
+    screen_clear_line(4);
+    snprintf(text, sizeof(text), "SpdA  : %s cm/s", a_text);
+    screen_show_line(4, text);
+
+    screen_clear_line(5);
+    snprintf(text, sizeof(text), "Out   : %s mm", out_text);
+    screen_show_line(5, text);
+
+    screen_clear_line(6);
+    snprintf(text, sizeof(text), "LegX  : %s mm", x_text);
+    screen_show_line(6, text);
+
+    screen_clear_line(14);
+    screen_show_line(14, "KEY4: Back");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Balance Param 页单行显示
 // 参数说明     index       字段序号
 // 参数说明     line        屏幕行号
 // 参数说明     text        显示文本
@@ -1328,10 +1598,10 @@ static void menu_control_param_line(uint8_t index, uint8_t line, const char *tex
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control Param 页整页绘制
+// 函数简介     Balance Param 页整页绘制
 // 参数说明     void
 // 返回参数     void
-// 使用示例     进入 Control → Param 时调用
+// 使用示例     进入 BalanceLoop -> Param 时调用
 // 备注信息     从 balance 模块加载当前参数，选中第 0 项并刷新。
 // 实现来源     混合：balance_get_param（自写平衡模块）+ screen_*
 //-------------------------------------------------------------------------------------------------------------------
@@ -1339,11 +1609,9 @@ static void menu_control_param_draw(void)
 {
     balance_get_param(&g_control_param);
     g_control_param_index = 0;
-    g_control_long_used[0] = 0;
-    g_control_long_used[1] = 0;
 
     screen_clear();
-    screen_show_line_highlight(MENU_LINE_TITLE, "Control Param");
+    screen_show_line_highlight(MENU_LINE_TITLE, "Balance Param");
     menu_control_param_tick();
 
     screen_clear_line(14);
@@ -1351,7 +1619,7 @@ static void menu_control_param_draw(void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control Param 页刷新
+// 函数简介     Balance Param 页刷新
 // 参数说明     void
 // 返回参数     void
 // 使用示例     每次按键后或 tick 调用
@@ -1390,7 +1658,7 @@ static void menu_control_param_tick(void)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control Param 页步进调整
+// 函数简介     Balance Param 页步进调整
 // 参数说明     dir          +1=增加，-1=减少
 // 参数说明     long_step    0=短按步长，1=长按步长
 // 返回参数     void
@@ -1445,45 +1713,34 @@ static void menu_control_param_step(int8_t dir, uint8_t long_step)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     Control Param 页按键处理
+// 函数简介     Balance Param 页按键处理
 // 参数说明     event       菜单事件位
 // 返回参数     uint8_t     1=已处理，0=未处理
 // 使用示例     由 menu_update() 调用
 // 备注信息     KEY1(P20_6) 向上=数值增加，KEY2(P20_7) 向下=数值减少，
-//              KEY3 切字段，KEY4 保存并返回；长按只判定一次。
-//              LegAngle 在下次进入 Control 页时应用。
+//              KEY3 切字段，KEY4 保存并返回；长按连续调节。
 // 实现来源     混合：balance_set_param / balance_save（自写平衡模块）+ 菜单（自写）
 //-------------------------------------------------------------------------------------------------------------------
 static uint8_t menu_control_param_key(uint8_t event)
 {
     if (event & MENU_EVENT_UP)
     {
-        g_control_long_used[0] = 0;
         menu_control_param_step(1, 0);
     }
 
     if (event & MENU_EVENT_UP_LONG)
     {
-        if (g_control_long_used[0] == 0)
-        {
-            g_control_long_used[0] = 1;
-            menu_control_param_step(1, 1);
-        }
+        menu_control_param_step(1, 1);
     }
 
     if (event & MENU_EVENT_DOWN)
     {
-        g_control_long_used[1] = 0;
         menu_control_param_step(-1, 0);
     }
 
     if (event & MENU_EVENT_DOWN_LONG)
     {
-        if (g_control_long_used[1] == 0)
-        {
-            g_control_long_used[1] = 1;
-            menu_control_param_step(-1, 1);
-        }
+        menu_control_param_step(-1, 1);
     }
 
     if (event & MENU_EVENT_OK)
@@ -1496,9 +1753,185 @@ static uint8_t menu_control_param_key(uint8_t event)
     {
         screen_clear_line(14);
         screen_show_line(14, "Saving...");
+        speed_control_stop_with_reason(SPEED_STOP_SAVE);
         balance_stop();                 /* Flash 写入会阻塞几十毫秒，先停控制 */
         balance_set_param(&g_control_param);
         if (balance_save() != 0)
+        {
+            screen_clear_line(14);
+            screen_show_line(14, "SAVE FAIL");
+            return 1;
+        }
+        menu_go_back();
+        return 1;
+    }
+
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Speed Param 页单行显示
+// 参数说明     index       字段序号
+// 参数说明     line        屏幕行号
+// 参数说明     text        显示文本
+// 返回参数     void
+// 使用示例     内部使用
+// 备注信息     当前选中字段反色，其余字段清行后显示。
+// 实现来源     自写：screen_show_line_highlight / screen_clear_line / screen_show_line
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_param_line(uint8_t index, uint8_t line, const char *text)
+{
+    if (index == g_speed_param_index)
+    {
+        screen_show_line_highlight(line, text);
+    }
+    else
+    {
+        screen_clear_line(line);
+        screen_show_line(line, text);
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Speed Param 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 SpeedLoop -> Param 时调用
+// 备注信息     从 speed_control 模块加载参数，选中第 0 项并刷新。
+// 实现来源     混合：speed_control_get_param（自写速度环模块）+ screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_param_draw(void)
+{
+    speed_control_get_param(&g_speed_param);
+    g_speed_param_index = 0;
+
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Speed Param");
+    menu_speed_param_tick();
+
+    screen_clear_line(14);
+    screen_show_line(14, "K1/2:+- K3:Next K4:Save&Back");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Speed Param 页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     每次按键后或 tick 调用
+// 备注信息     显示 Spd/Kp/Ki/Kd/OutRate 五项。
+// 实现来源     自写：snprintf + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_param_tick(void)
+{
+    char t[8];
+    char text[32];
+
+    menu_servo_trim_text(t, sizeof(t), g_speed_param.target_rpm * SPEED_RPM_TO_MMS / 10.0f);
+    snprintf(text, sizeof(text), "Spd   : %s cm/s", t);
+    menu_speed_param_line(0, 2, text);
+
+    menu_speed_float_text(t, sizeof(t), g_speed_param.kp);
+    snprintf(text, sizeof(text), "Kp    : %s", t);
+    menu_speed_param_line(1, 3, text);
+
+    menu_speed_float_text(t, sizeof(t), g_speed_param.ki);
+    snprintf(text, sizeof(text), "Ki    : %s", t);
+    menu_speed_param_line(2, 4, text);
+
+    menu_speed_float_text(t, sizeof(t), g_speed_param.kd);
+    snprintf(text, sizeof(text), "Kd    : %s", t);
+    menu_speed_param_line(3, 5, text);
+
+    snprintf(text, sizeof(text), "OutRate: %d", (int)(g_speed_param.out_rate + 0.5f));
+    menu_speed_param_line(4, 6, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Speed Param 页步进调整
+// 参数说明     dir          +1=增加，-1=减少
+// 参数说明     long_step    0=短按步长，1=长按步长
+// 返回参数     void
+// 使用示例     menu_speed_param_step(1, 0);
+// 备注信息     按当前字段选择步长，修改后交给 speed_control_set_param 限幅。
+// 实现来源     混合：speed_control_set_param / speed_control_get_param（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_speed_param_step(int8_t dir, uint8_t long_step)
+{
+    float step;
+
+    switch (g_speed_param_index)
+    {
+        case 0:
+            step = long_step ? 0.5f : 0.2f;
+            g_speed_param.target_rpm += (float)dir * step * 10.0f / SPEED_RPM_TO_MMS;
+            break;
+        case 1:
+            step = long_step ? 0.01f : 0.001f;
+            g_speed_param.kp += (float)dir * step;
+            break;
+        case 2:
+            step = long_step ? 0.05f : 0.005f;
+            g_speed_param.ki += (float)dir * step;
+            break;
+        case 3:
+            step = long_step ? 0.01f : 0.001f;
+            g_speed_param.kd += (float)dir * step;
+            break;
+        case 4:
+        default:
+            step = long_step ? 10.0f : 1.0f;
+            g_speed_param.out_rate += (float)dir * step;
+            break;
+    }
+
+    speed_control_set_param(&g_speed_param);
+    speed_control_get_param(&g_speed_param);
+    menu_speed_param_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Speed Param 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     KEY1 增加、KEY2 减少，KEY3 切字段，KEY4 保存到 DFlash page 4 并返回。
+// 实现来源     混合：speed_control_set_param / speed_control_save（自写）+ 菜单（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_speed_param_key(uint8_t event)
+{
+    if (event & MENU_EVENT_UP)
+    {
+        menu_speed_param_step(1, 0);
+    }
+
+    if (event & MENU_EVENT_UP_LONG)
+    {
+        menu_speed_param_step(1, 1);
+    }
+
+    if (event & MENU_EVENT_DOWN)
+    {
+        menu_speed_param_step(-1, 0);
+    }
+
+    if (event & MENU_EVENT_DOWN_LONG)
+    {
+        menu_speed_param_step(-1, 1);
+    }
+
+    if (event & MENU_EVENT_OK)
+    {
+        g_speed_param_index = (uint8_t)((g_speed_param_index + 1) % 5);
+        menu_speed_param_tick();
+    }
+
+    if (event & MENU_EVENT_BACK)
+    {
+        screen_clear_line(14);
+        screen_show_line(14, "Saving...");
+        speed_control_stop_with_reason(SPEED_STOP_SAVE);
+        speed_control_set_param(&g_speed_param);
+        if (speed_control_save() != 0)
         {
             screen_clear_line(14);
             screen_show_line(14, "SAVE FAIL");

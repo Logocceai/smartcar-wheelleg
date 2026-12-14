@@ -180,7 +180,14 @@ void servo_init(void)
     uint8 i;
     float output;
 
+#if (SERVO_TRIM_LOAD_ENABLE != 0)
     servo_trim_load();
+#else
+    for (i = 0; i < SERVO_COUNT; i++)
+    {
+        servo_trim[i] = 0.0f;
+    }
+#endif
 
     for (i = 0; i < SERVO_COUNT; i++)
     {

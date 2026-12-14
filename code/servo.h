@@ -26,10 +26,11 @@
 
 // 每路机械零点补偿默认值：实际输出 = 逻辑角 + trim
 // 数值 = 腿在机械 90 度时菜单显示的角度 - 90
-#define SERVO_TRIM_DEFAULT_LF   (-2.0f)             // 物理 LF：原 RB 零点 88 度
-#define SERVO_TRIM_DEFAULT_RF   (-3.0f)             // 物理 RF：原 LB 零点 87 度
-#define SERVO_TRIM_DEFAULT_LB   (64.0f)             // 物理 LB：原 RF 零点 154 度
-#define SERVO_TRIM_DEFAULT_RB   (-4.0f)             // 物理 RB：原 LF 零点 86 度
+#define SERVO_TRIM_DEFAULT_LF   (-15.0f)            // 前轮固定，标定值
+#define SERVO_TRIM_DEFAULT_RF   (11.5f)             // 前轮固定，标定值
+#define SERVO_TRIM_DEFAULT_LB   (0.0f)              // 后轮已重新较零
+#define SERVO_TRIM_DEFAULT_RB   (0.0f)              // 后轮已重新较零
+#define SERVO_TRIM_LOAD_ENABLE  (1)                 // 1=上电从 DFlash page 1 加载 trim
 
 #define SERVO_TRIM_MIN          (-90.0f)            // trim 可调下限
 #define SERVO_TRIM_MAX          (90.0f)             // trim 可调上限
