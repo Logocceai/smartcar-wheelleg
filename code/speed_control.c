@@ -34,6 +34,7 @@ static speed_control_status_t g_status;
 static float g_integral;        // RPM*s
 static float g_last_error;      // 上一周期误差，用于 D
 static float g_out_last;        // 上一周期输出，用于变化率限制
+static float g_run_target_rpm;  // 本次运行目标速度，RPM，可被导航临时改为 0
 static uint8_t g_div;           // 5ms 分频计数
 
 static void speed_control_load(void);
@@ -168,6 +169,7 @@ void speed_control_init(void)
     g_integral = 0.0f;
     g_last_error = 0.0f;
     g_out_last = 0.0f;
+    g_run_target_rpm = g_param.target_rpm;
     g_div = 0;
 }
 
@@ -201,12 +203,13 @@ uint8_t speed_control_start(void)
     g_integral = 0.0f;
     g_last_error = 0.0f;
     g_out_last = 0.0f;
+    g_run_target_rpm = g_param.target_rpm;
     g_div = 0;
 
     g_status.enabled = 1;
     g_status.running = 1;
     g_status.stop_reason = SPEED_STOP_NONE;
-    g_status.target = g_param.target_rpm;
+    g_status.target = g_run_target_rpm;
     g_status.actual = 0.0f;
     g_status.out = 0.0f;
     g_status.x = 0.0f;
@@ -308,9 +311,9 @@ void speed_control_poll(void)
     g_status.running = 1;
     g_status.stop_reason = SPEED_STOP_NONE;
     g_status.actual = 0.5f * ((float)motor.left_speed - (float)motor.right_speed);
-    g_status.target = g_param.target_rpm;
+    g_status.target = g_run_target_rpm;
 
-    error = g_param.target_rpm - g_status.actual;
+    error = g_run_target_rpm - g_status.actual;
 
     if (g_param.ki > 0.001f)
     {
@@ -386,6 +389,23 @@ void speed_control_poll(void)
 // 备注信息     返回 RAM 中的当前参数。
 // 实现来源     自写
 //-------------------------------------------------------------------------------------------------------------------
+void speed_control_set_target_rpm(float target_rpm)
+{
+    if (target_rpm < 0.0f)
+    {
+        target_rpm = 0.0f;
+    }
+
+    if (target_rpm != g_run_target_rpm)
+    {
+        g_integral = 0.0f;
+        g_last_error = 0.0f;
+        g_status.integral = 0.0f;
+    }
+
+    g_run_target_rpm = target_rpm;
+}
+
 void speed_control_get_param(speed_control_param_t *out)
 {
     if (out == NULL)
@@ -418,8 +438,18 @@ void speed_control_set_param(const speed_control_param_t *param)
         g_status.integral = 0.0f;
     }
 
+    if (param->target_rpm != g_param.target_rpm)
+    {
+        g_run_target_rpm = param->target_rpm;
+    }
+
     g_param = *param;
     speed_control_clamp_param(&g_param);
+
+    if (g_param.target_rpm != g_run_target_rpm)
+    {
+        g_run_target_rpm = g_param.target_rpm;
+    }
 }
 
 //-------------------------------------------------------------------------------------------------------------------

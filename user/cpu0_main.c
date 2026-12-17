@@ -44,6 +44,9 @@
 #include "leg_test.h"
 #include "balance.h"
 #include "speed_control.h"
+#include "turn_control.h"
+#include "ins.h"
+#include "nav_control.h"
 #include "wifi_scope.h"
 #pragma section all "cpu0_dsram"
 // 将本语句与#pragma section all restore语句之间的全局变量都放在CPU0的RAM中
@@ -68,6 +71,9 @@ int core0_main(void)
     leg_kinematics_init();          // 缓存 x=0 逆解，不驱动舵机
     balance_init();                 // 从 DFlash page 3 加载平衡参数，默认不使能
     speed_control_init();           // 速度环默认参数，不启动
+    turn_control_init();            // 转向环从 DFlash page 5 加载参数，不启动
+    ins_init();                     // 航位推算位置清零
+    nav_control_init();             // 从 DFlash page 6 加载目标点，不启动
     menu_init();
 
     if (!init_window_has_time())
@@ -77,18 +83,22 @@ int core0_main(void)
 
     cpu_wait_event_ready();         // 等待所有核心初始化完毕
     pit_ms_init(CCU60_CH0, 10);     // 10ms 按键扫描中断
-    pit_ms_init(CCU60_CH1, 10);     // 10ms 陀螺仪采样中断
+    pit_ms_init(CCU60_CH1, IMU_SAMPLE_PERIOD_MS); // 2ms 陀螺仪采样中断
 
 while (TRUE)
     {
         menu_update();
         balance_poll();             // 5ms 平衡 PD，先算占空比
+        turn_control_poll();        // 5ms 转向差速，叠加在平衡 duty 上
         speed_control_poll();       // 5ms 调度，内部 20ms 算一次速度环
         leg_kinematics_poll();      // 5ms 平滑下发腿目标
         leg_test_poll();            // 5ms 轮腿连贯测试调度
         motor_poll();               // 10ms 发送占空比、更新速度/在线状态
+        ins_poll();                 // 5ms 航位推算积分
+        nav_control_poll();         // 20ms 目标点导航
         menu_tick();
         wifi_scope_poll();
+        imu_poll();                  // 主动零偏校准完成后写 Flash
         system_delay_ms(5);
     }
 }

@@ -59,7 +59,7 @@ IFX_INTERRUPT(cc60_pit_ch1_isr, CCU6_0_CH1_INT_VECTAB_NUM, CCU6_0_CH1_ISR_PRIORI
 {
     interrupt_global_enable(0);                     // 开启中断嵌套
     pit_clear_flag(CCU60_CH1);
-    imu_update();                                   // 10ms 陀螺仪采样
+    imu_update();                                   // 2ms 陀螺仪采样与姿态解算
 
 
 

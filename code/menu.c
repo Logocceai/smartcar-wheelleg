@@ -8,6 +8,9 @@
 #include "leg_test.h"
 #include "balance.h"
 #include "speed_control.h"
+#include "turn_control.h"
+#include "ins.h"
+#include "nav_control.h"
 #include "leg_kinematics.h"
 
 #define MENU_ITEM_NONE          (0xFF)  // 无子页
@@ -28,6 +31,7 @@
 #define MENU_EVENT_BACK         (1 << 3)
 #define MENU_EVENT_UP_LONG      (1 << 4)
 #define MENU_EVENT_DOWN_LONG    (1 << 5)
+#define MENU_EVENT_OK_LONG      (1 << 6)
 
 #define MENU_KEY_LONG_DELAY     (50)    // 50 x 10ms = 500ms，叠加库的 1s 长按 = 约 1.5s
 #define MENU_KEY_LONG_REPEAT    (50)    // 50 x 10ms = 500ms，长按后每 500ms 触发一次
@@ -67,6 +71,7 @@ enum
     PAGE_MOTOR,         // 电机控制列表
     PAGE_MOTOR_PARAM,   // 电机参数
     PAGE_MOTOR_STATUS,  // 电机状态
+    PAGE_INS,           // 惯导测试页
     PAGE_CONTROL,       // 控制根页：BalanceLoop / SpeedLoop
     PAGE_CONTROL_BALANCE,// 平衡环列表
     PAGE_CONTROL_SPEED, // 速度环列表
@@ -74,6 +79,12 @@ enum
     PAGE_CONTROL_PARAM, // 平衡参数
     PAGE_CONTROL_SPEED_STATUS,// 速度环状态
     PAGE_CONTROL_SPEED_PARAM, // 速度环参数
+    PAGE_CONTROL_TURN,        // 转向环列表
+    PAGE_CONTROL_TURN_STATUS, // 转向环状态
+    PAGE_CONTROL_TURN_PARAM,  // 转向环参数
+    PAGE_CONTROL_DRIVING,     // 整车行驶测试列表
+    PAGE_CONTROL_DRIVING_STATUS, // 整车行驶状态
+    PAGE_CONTROL_DRIVING_TARGET, // 目标点参数
     PAGE_WHEEL_LEG,     // 轮腿功能列表
     PAGE_WHEEL_LEG_SEQ, // 四条腿依次测试
     PAGE_WHEEL_LEG_PAIR,// 左右两两测试
@@ -88,6 +99,10 @@ enum
 static void menu_about_draw(void);
 static void menu_imu_draw(void);
 static void menu_imu_tick(void);
+static uint8_t menu_imu_key(uint8_t event);
+static void menu_ins_draw(void);
+static void menu_ins_tick(void);
+static uint8_t menu_ins_key(uint8_t event);
 static void menu_go_back(void);
 static void menu_wifi_list_tick(void);
 static void menu_wifi_draw(void);
@@ -135,6 +150,26 @@ static void menu_speed_param_draw(void);
 static void menu_speed_param_tick(void);
 static void menu_speed_param_step(int8_t dir, uint8_t long_step);
 static uint8_t menu_speed_param_key(uint8_t event);
+static void menu_turn_start(void);
+static void menu_turn_stop(void);
+static void menu_turn_loop_tick(void);
+static uint8_t menu_turn_loop_key(uint8_t event);
+static void menu_turn_status_draw(void);
+static void menu_turn_status_tick(void);
+static void menu_turn_param_draw(void);
+static void menu_turn_param_tick(void);
+static void menu_turn_param_step(int8_t dir, uint8_t long_step);
+static uint8_t menu_turn_param_key(uint8_t event);
+static void menu_driving_start(void);
+static void menu_driving_stop(void);
+static void menu_driving_tick(void);
+static uint8_t menu_driving_key(uint8_t event);
+static void menu_driving_status_draw(void);
+static void menu_driving_status_tick(void);
+static void menu_driving_target_draw(void);
+static void menu_driving_target_tick(void);
+static void menu_driving_target_step(int8_t dir, uint8_t long_step);
+static uint8_t menu_driving_target_key(uint8_t event);
 static void menu_motor_start(void);
 static void menu_motor_pause(void);
 static void menu_motor_list_tick(void);
@@ -152,6 +187,7 @@ static const menu_item_t root_items[] =
     {"WiFi",  MENU_ITEM_SUBMENU, PAGE_WIFI,  NULL},
     {"WheelLeg", MENU_ITEM_SUBMENU, PAGE_WHEEL_LEG, NULL},
     {"Motor", MENU_ITEM_SUBMENU, PAGE_MOTOR, NULL},
+    {"INS",   MENU_ITEM_SUBMENU, PAGE_INS,   NULL},
     {"TEST",  MENU_ITEM_SUBMENU, PAGE_TEST,  NULL},
     {"IMU",   MENU_ITEM_SUBMENU, PAGE_IMU,   NULL},
     {"About", MENU_ITEM_SUBMENU, PAGE_ABOUT, NULL},
@@ -174,8 +210,10 @@ static const menu_item_t motor_items[] =
 
 static const menu_item_t control_items[] =
 {
+    {"Driving",     MENU_ITEM_SUBMENU, PAGE_CONTROL_DRIVING, NULL},
     {"BalanceLoop", MENU_ITEM_SUBMENU, PAGE_CONTROL_BALANCE, NULL},
     {"SpeedLoop",   MENU_ITEM_SUBMENU, PAGE_CONTROL_SPEED,   NULL},
+    {"TurnLoop",    MENU_ITEM_SUBMENU, PAGE_CONTROL_TURN,    NULL},
 };
 
 static const menu_item_t balance_loop_items[] =
@@ -192,6 +230,22 @@ static const menu_item_t speed_loop_items[] =
     {"Stop",    MENU_ITEM_ACTION,  MENU_ITEM_NONE,            menu_speed_stop},
     {"Status",  MENU_ITEM_SUBMENU, PAGE_CONTROL_SPEED_STATUS, NULL},
     {"Param",   MENU_ITEM_SUBMENU, PAGE_CONTROL_SPEED_PARAM,  NULL},
+};
+
+static const menu_item_t turn_loop_items[] =
+{
+    {"Start",  MENU_ITEM_ACTION,  MENU_ITEM_NONE,           menu_turn_start},
+    {"Stop",   MENU_ITEM_ACTION,  MENU_ITEM_NONE,           menu_turn_stop},
+    {"Status", MENU_ITEM_SUBMENU, PAGE_CONTROL_TURN_STATUS, NULL},
+    {"Param",  MENU_ITEM_SUBMENU, PAGE_CONTROL_TURN_PARAM,  NULL},
+};
+
+static const menu_item_t driving_items[] =
+{
+    {"Start",  MENU_ITEM_ACTION,  MENU_ITEM_NONE,             menu_driving_start},
+    {"Stop",   MENU_ITEM_ACTION,  MENU_ITEM_NONE,             menu_driving_stop},
+    {"Target", MENU_ITEM_SUBMENU, PAGE_CONTROL_DRIVING_TARGET, NULL},
+    {"Status", MENU_ITEM_SUBMENU, PAGE_CONTROL_DRIVING_STATUS, NULL},
 };
 
 static const menu_item_t wheel_leg_items[] =
@@ -218,21 +272,28 @@ static const menu_item_t wheel_test_items[] =
 
 static const menu_page_t menu_pages[PAGE_COUNT] =
 {
-    {"WheelLeg", root_items, 7, NULL, NULL, NULL, NULL},
-    {"IMU", NULL, 0, menu_imu_draw, menu_imu_tick, NULL, NULL},
+    {"WheelLeg", root_items, 8, NULL, NULL, NULL, NULL},
+    {"IMU", NULL, 0, menu_imu_draw, menu_imu_tick, NULL, menu_imu_key},
     {"WiFi", wifi_items, 3, NULL, menu_wifi_list_tick, NULL, NULL},
     {"WiFi Status", NULL, 0, menu_wifi_draw, menu_wifi_tick, NULL, NULL},
     {"Set Target IP", NULL, 0, menu_wifi_ip_draw, menu_wifi_ip_tick, NULL, menu_wifi_ip_key},
     {"Motor", motor_items, 4, NULL, menu_motor_list_tick, NULL, menu_motor_list_key},
     {"Motor Parameter", NULL, 0, menu_motor_param_draw, menu_motor_param_tick, NULL, menu_motor_param_key},
     {"Motor Status", NULL, 0, menu_motor_status_draw, menu_motor_status_tick, NULL, NULL},
-    {"Control", control_items, 2, menu_control_draw, menu_control_tick, NULL, menu_control_key},
+    {"INS", NULL, 0, menu_ins_draw, menu_ins_tick, NULL, menu_ins_key},
+    {"Control", control_items, 4, menu_control_draw, menu_control_tick, NULL, menu_control_key},
     {"BalanceLoop", balance_loop_items, 4, menu_balance_loop_draw, menu_control_tick, NULL, menu_balance_loop_key},
     {"SpeedLoop", speed_loop_items, 4, NULL, menu_speed_loop_tick, NULL, menu_speed_loop_key},
     {"Control Status", NULL, 0, menu_control_status_draw, menu_control_status_tick, NULL, NULL},
     {"Control Param", NULL, 0, menu_control_param_draw, menu_control_param_tick, NULL, menu_control_param_key},
     {"Speed Status", NULL, 0, menu_speed_status_draw, menu_speed_status_tick, NULL, NULL},
     {"Speed Param", NULL, 0, menu_speed_param_draw, menu_speed_param_tick, NULL, menu_speed_param_key},
+    {"TurnLoop", turn_loop_items, 4, NULL, menu_turn_loop_tick, NULL, menu_turn_loop_key},
+    {"Turn Status", NULL, 0, menu_turn_status_draw, menu_turn_status_tick, NULL, NULL},
+    {"Turn Param", NULL, 0, menu_turn_param_draw, menu_turn_param_tick, NULL, menu_turn_param_key},
+    {"Driving", driving_items, 4, NULL, menu_driving_tick, NULL, menu_driving_key},
+    {"Drive Status", NULL, 0, menu_driving_status_draw, menu_driving_status_tick, NULL, NULL},
+    {"Drive Target", NULL, 0, menu_driving_target_draw, menu_driving_target_tick, NULL, menu_driving_target_key},
     {"WheelLeg", wheel_leg_items, 3, NULL, NULL, NULL, NULL},
     {"Seq Test", NULL, 0, menu_leg_seq_draw, menu_leg_test_tick, NULL, menu_leg_test_key},
     {"Pair Test", NULL, 0, menu_leg_pair_draw, menu_leg_test_tick, NULL, menu_leg_test_key},
@@ -245,6 +306,7 @@ static const menu_page_t menu_pages[PAGE_COUNT] =
 
 static const char *const acc_label[3]  = {"AX", "AY", "AZ"};
 static const char *const gyro_label[3] = {"GX", "GY", "GZ"};
+static const char *const imu_angle_label[3] = {"YAW", "PIT", "ROL"};
 
 static uint8_t current_page;
 static uint8_t current_index;
@@ -257,14 +319,22 @@ static uint8_t g_ip_edit[4];        // IP 编辑中的四段值
 static uint8_t g_ip_segment;        // 当前编辑段 0~3
 static uint8_t g_long_delay[2];     // 长按延迟计数 0=UP 1=DOWN
 static uint8_t g_long_repeat[2];    // 长按重复节流
+static uint8_t g_ok_long_delay;     // KEY3 长按延迟计数
+static uint8_t g_ok_long_used;      // KEY3 长按本次已触发
 static int16_t g_motor_param_duty = SETTINGS_MOTOR_DUTY_DEFAULT;  // 电机速度参数
 static uint8_t g_motor_run;         // 1=Start 已运行，Pause/退出清零
 static uint8_t g_servo_channel;     // Servo Test 当前通道 0~3
 static uint8_t g_trim_channel;      // Servo Trim 当前通道 0~3
 static balance_param_t g_control_param; // Balance Param 编辑副本
 static speed_control_param_t g_speed_param; // Speed Param 编辑副本
+static turn_control_param_t g_turn_param;   // Turn Param 编辑副本
+static nav_point_t g_target_point;          // 正在编辑的目标点
+static uint8_t g_target_mode;               // 0=目标点列表 1=点编辑
+static uint8_t g_target_edit_index;         // 编辑中的目标点序号
+static uint8_t g_target_field;              // 点编辑字段 0=X 1=Y 2=R 3=Delete
 static uint8_t g_control_param_index;   // 平衡参数字段 0~6
 static uint8_t g_speed_param_index;     // 速度参数字段 0~4
+static uint8_t g_turn_param_index;      // 转向参数字段 0~9
 
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     About 页整页绘制
@@ -295,6 +365,7 @@ static void menu_imu_draw(void)
 {
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "IMU");
+    screen_show_line(14, "K3:Zero K3L:Cal");
     menu_imu_tick();
 }
 
@@ -303,13 +374,16 @@ static void menu_imu_draw(void)
 // 参数说明     void
 // 返回参数     void
 // 使用示例     menu_imu_tick();
-// 备注信息     按行增量刷新 3 轴加速度和 3 轴角速度，约 10Hz 调用。
-//              初始化失败时只显示 IMU INIT FAIL。不要在中断中调用。
+// 备注信息     按行增量刷新 3 轴加速度、3 轴角速度和姿态角，约 10Hz 调用。
+//              校准中显示 IMU CALIBRATING，初始化失败显示 IMU INIT FAIL。
+//              不要在中断中调用。
 // 实现来源     自写：imu_get_data + screen_*，不直接调用逐飞库
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_imu_tick(void)
 {
     imu_data_t data;
+    char text[16];
+    float angles[3];
     uint8_t i;
     uint8_t line;
     uint16_t y;
@@ -319,7 +393,14 @@ static void menu_imu_tick(void)
     if (!data.ready)
     {
         screen_clear_line(2);
-        screen_show_line(2, "IMU INIT FAIL");
+        if (data.calibrating)
+        {
+            screen_show_line(2, "IMU CALIBRATING");
+        }
+        else
+        {
+            screen_show_line(2, "IMU INIT FAIL");
+        }
         return;
     }
 
@@ -344,6 +425,60 @@ static void menu_imu_tick(void)
         screen_show_float_at(32, y, data.gyro[i], 4, 1);
         screen_show_at(112, y, "dps");
     }
+
+    angles[0] = data.yaw;
+    angles[1] = data.pitch;
+    angles[2] = data.roll;
+
+    for (i = 0; i < 3; i++)
+    {
+        line = (uint8_t)(MENU_LINE_FIRST_ITEM + 6 + i);
+        y = (uint16_t)(line * 16);
+
+        screen_clear_line(line);
+        screen_show_at(0, y, imu_angle_label[i]);
+        screen_show_float_at(32, y, angles[i], 4, 1);
+        screen_show_at(112, y, "deg");
+    }
+
+    screen_clear_line(12);
+    snprintf(text, sizeof(text), "BIAS:%s", data.bias_valid ? "OK" : "--");
+    screen_show_line(12, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     IMU 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     短按 KEY3 调用 imu_yaw_zero() 把当前航向清零；
+//              长按 KEY3 在静止时启动陀螺零偏校准并自动保存到 Flash；
+//              平衡运行中拒绝校准，避免中途失能；其余按键交给默认页面处理。
+// 实现来源     混合：imu_yaw_zero / imu_calibrate_start（自写 IMU 模块）+ 菜单按键处理（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_imu_key(uint8_t event)
+{
+    balance_status_t bst;
+
+    if (event & MENU_EVENT_OK_LONG)
+    {
+        balance_get_status(&bst);
+        if (!bst.enabled)
+        {
+            imu_calibrate_start();
+            menu_imu_tick();
+        }
+        return 1;
+    }
+
+    if (event & MENU_EVENT_OK)
+    {
+        imu_yaw_zero();
+        menu_imu_tick();
+        return 1;
+    }
+
+    return 0;
 }
 
 //-------------------------------------------------------------------------------------------------------------------
@@ -1171,7 +1306,7 @@ static void menu_control_draw(void)
     screen_clear();
     screen_show_line_highlight(MENU_LINE_TITLE, "Control");
 
-    for (i = 0; i < 2; i++)
+    for (i = 0; i < 4; i++)
     {
         uint8_t line = (uint8_t)(MENU_LINE_FIRST_ITEM + i);
 
@@ -1235,6 +1370,8 @@ static uint8_t menu_control_key(uint8_t event)
 {
     if (event & MENU_EVENT_BACK)
     {
+        nav_control_stop();
+        turn_control_stop();
         speed_control_stop_with_reason(SPEED_STOP_MENU);
         balance_stop();
         menu_go_back();
@@ -1318,6 +1455,8 @@ static uint8_t menu_balance_loop_key(uint8_t event)
 static void menu_control_start(void)
 {
     leg_test_stop();
+    nav_control_stop();
+    turn_control_stop();
     balance_start();
     menu_control_tick();
 }
@@ -1332,6 +1471,8 @@ static void menu_control_start(void)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_control_stop(void)
 {
+    nav_control_stop();
+    turn_control_stop();
     speed_control_stop_with_reason(SPEED_STOP_USER);
     balance_stop();
     menu_control_tick();
@@ -1349,6 +1490,8 @@ static void menu_control_stop(void)
 static void menu_speed_forward(void)
 {
     leg_test_stop();
+    nav_control_stop();
+    turn_control_stop();
 
     if (balance_start() != 0)
     {
@@ -1374,6 +1517,8 @@ static void menu_speed_forward(void)
 //-------------------------------------------------------------------------------------------------------------------
 static void menu_speed_stop(void)
 {
+    nav_control_stop();
+    turn_control_stop();
     speed_control_stop_with_reason(SPEED_STOP_USER);
     balance_stop();
     menu_speed_loop_tick();
@@ -1425,9 +1570,1106 @@ static uint8_t menu_speed_loop_key(uint8_t event)
 {
     if (event & MENU_EVENT_BACK)
     {
+        nav_control_stop();
+        turn_control_stop();
         speed_control_stop_with_reason(SPEED_STOP_MENU);
         balance_stop();
         menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     转向环按钮：启动原地转向
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 TurnLoop 列表 Start 项调用
+// 备注信息     先停速度环，再启动平衡，成功后启动转向环；
+//              转向环启动时会把当前车头方向清零为 yaw=0。
+// 实现来源     混合：leg_test_stop / speed_control_stop / balance_start / turn_control_start（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_start(void)
+{
+    leg_test_stop();
+    nav_control_stop();
+    speed_control_stop_with_reason(SPEED_STOP_MENU);
+
+    if (balance_start() != 0)
+    {
+        menu_turn_loop_tick();
+        return;
+    }
+
+    if (turn_control_start() != 0)
+    {
+        balance_stop();
+    }
+
+    menu_turn_loop_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     转向环按钮：停止
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 TurnLoop 列表 Stop 项调用
+// 备注信息     停转向、停速度环并停平衡，占空比归零，车直接停止。
+// 实现来源     混合：turn_control_stop / speed_control_stop / balance_stop（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_stop(void)
+{
+    nav_control_stop();
+    turn_control_stop();
+    speed_control_stop_with_reason(SPEED_STOP_USER);
+    balance_stop();
+    menu_turn_loop_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TurnLoop 列表页状态行刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 TurnLoop 列表页 tick 中调用
+// 备注信息     第 14 行显示当前 yaw、目标 yaw、差速输出和运行标志。
+// 实现来源     自写：turn_control_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_loop_tick(void)
+{
+    turn_control_status_t tst;
+    char y_text[8];
+    char t_text[8];
+    char text[32];
+    int turn_i;
+
+    turn_control_get_status(&tst);
+    menu_servo_trim_text(y_text, sizeof(y_text), tst.yaw);
+    menu_servo_trim_text(t_text, sizeof(t_text), tst.target_yaw);
+    turn_i = (int)((tst.turn >= 0.0f) ? (tst.turn + 0.5f) : (tst.turn - 0.5f));
+
+    screen_clear_line(14);
+    snprintf(text, sizeof(text), "Y:%s T:%s U:%d R:%u",
+             y_text, t_text, turn_i, (unsigned)tst.running);
+    screen_show_line(14, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     TurnLoop 列表页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     KEY4 返回 Control 前停转向、停速度环和平衡；UP/DOWN/OK 交给默认列表。
+// 实现来源     混合：turn_control_stop / speed_control_stop / balance_stop（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_turn_loop_key(uint8_t event)
+{
+    if (event & MENU_EVENT_BACK)
+    {
+        nav_control_stop();
+        turn_control_stop();
+        speed_control_stop_with_reason(SPEED_STOP_MENU);
+        balance_stop();
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Turn Status 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 TurnLoop -> Status 时调用
+// 备注信息     清屏、标题并立即刷新状态。
+// 实现来源     自写：screen_* + menu_turn_status_tick
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_status_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Turn Status");
+    screen_show_line(14, "KEY4: Back");
+    menu_turn_status_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Turn Status 页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Turn Status 页 tick 中调用
+// 备注信息     显示 State/Yaw/Target/Error/RateT/Rate/RateE/Turn/IntY/IntR，约 100ms 刷新。
+// 实现来源     自写：turn_control_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_status_tick(void)
+{
+    turn_control_status_t tst;
+    char t[8];
+    char text[32];
+    int turn_i;
+
+    turn_control_get_status(&tst);
+
+    screen_clear_line(2);
+    screen_show_line(2, tst.running ? "State : RUN" : "State : STOP");
+
+    menu_servo_trim_text(t, sizeof(t), tst.yaw);
+    snprintf(text, sizeof(text), "Yaw   : %s deg", t);
+    screen_clear_line(3);
+    screen_show_line(3, text);
+
+    menu_servo_trim_text(t, sizeof(t), tst.target_yaw);
+    snprintf(text, sizeof(text), "Target: %s deg", t);
+    screen_clear_line(4);
+    screen_show_line(4, text);
+
+    menu_servo_trim_text(t, sizeof(t), tst.error);
+    snprintf(text, sizeof(text), "Error : %s deg", t);
+    screen_clear_line(5);
+    screen_show_line(5, text);
+
+    menu_servo_trim_text(t, sizeof(t), tst.rate_target);
+    snprintf(text, sizeof(text), "RateT : %s dps", t);
+    screen_clear_line(6);
+    screen_show_line(6, text);
+
+    menu_servo_trim_text(t, sizeof(t), tst.yaw_rate);
+    snprintf(text, sizeof(text), "Rate  : %s dps", t);
+    screen_clear_line(7);
+    screen_show_line(7, text);
+
+    menu_servo_trim_text(t, sizeof(t), tst.rate_error);
+    snprintf(text, sizeof(text), "RateE : %s dps", t);
+    screen_clear_line(8);
+    screen_show_line(8, text);
+
+    turn_i = (int)((tst.turn >= 0.0f) ? (tst.turn + 0.5f) : (tst.turn - 0.5f));
+    snprintf(text, sizeof(text), "Turn  : %d", turn_i);
+    screen_clear_line(9);
+    screen_show_line(9, text);
+
+    menu_servo_trim_text(t, sizeof(t), tst.integral_yaw);
+    snprintf(text, sizeof(text), "IntY  : %s", t);
+    screen_clear_line(10);
+    screen_show_line(10, text);
+
+    menu_servo_trim_text(t, sizeof(t), tst.integral_rate);
+    snprintf(text, sizeof(text), "IntR  : %s", t);
+    screen_clear_line(11);
+    screen_show_line(11, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Turn Param 页单行显示
+// 参数说明     index       字段序号
+// 参数说明     line        屏幕行号
+// 参数说明     text        显示文本
+// 返回参数     void
+// 使用示例     内部使用
+// 备注信息     当前选中字段反色，其余字段清行后显示。
+// 实现来源     自写：screen_show_line_highlight / screen_clear_line / screen_show_line
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_param_line(uint8_t index, uint8_t line, const char *text)
+{
+    if (index == g_turn_param_index)
+    {
+        screen_show_line_highlight(line, text);
+    }
+    else
+    {
+        screen_clear_line(line);
+        screen_show_line(line, text);
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Turn Param 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 TurnLoop -> Param 时调用
+// 备注信息     从 turn_control 模块加载参数，选中第 0 项并刷新。
+// 实现来源     混合：turn_control_get_param（自写转向环模块）+ screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_param_draw(void)
+{
+    turn_control_get_param(&g_turn_param);
+    g_turn_param_index = 0;
+
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Turn Param");
+    menu_turn_param_tick();
+
+    screen_clear_line(14);
+    screen_show_line(14, "K1/2:+- K3:Next K4:Save&Back");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Turn Param 页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     每次按键后或 tick 调用
+// 备注信息     显示 Target/KpY/KiY/KdY/KpR/KiR/KdR/RateMax/TurnMax/Dir 十项。
+// 实现来源     自写：snprintf + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_param_tick(void)
+{
+    char t[8];
+    char text[32];
+
+    menu_servo_trim_text(t, sizeof(t), g_turn_param.target_yaw);
+    snprintf(text, sizeof(text), "Target: %s deg", t);
+    menu_turn_param_line(0, 2, text);
+
+    menu_speed_float_text(t, sizeof(t), g_turn_param.kp_yaw);
+    snprintf(text, sizeof(text), "KpY   : %s", t);
+    menu_turn_param_line(1, 3, text);
+
+    menu_speed_float_text(t, sizeof(t), g_turn_param.ki_yaw);
+    snprintf(text, sizeof(text), "KiY   : %s", t);
+    menu_turn_param_line(2, 4, text);
+
+    menu_speed_float_text(t, sizeof(t), g_turn_param.kd_yaw);
+    snprintf(text, sizeof(text), "KdY   : %s", t);
+    menu_turn_param_line(3, 5, text);
+
+    menu_speed_float_text(t, sizeof(t), g_turn_param.kp_rate);
+    snprintf(text, sizeof(text), "KpR   : %s", t);
+    menu_turn_param_line(4, 6, text);
+
+    menu_speed_float_text(t, sizeof(t), g_turn_param.ki_rate);
+    snprintf(text, sizeof(text), "KiR   : %s", t);
+    menu_turn_param_line(5, 7, text);
+
+    menu_speed_float_text(t, sizeof(t), g_turn_param.kd_rate);
+    snprintf(text, sizeof(text), "KdR   : %s", t);
+    menu_turn_param_line(6, 8, text);
+
+    snprintf(text, sizeof(text), "RateMax: %d", (int)(g_turn_param.yaw_rate_max + 0.5f));
+    menu_turn_param_line(7, 9, text);
+
+    snprintf(text, sizeof(text), "TurnMax: %d", (int)(g_turn_param.turn_max + 0.5f));
+    menu_turn_param_line(8, 10, text);
+
+    snprintf(text, sizeof(text), "Dir   : %+d", (int)g_turn_param.dir);
+    menu_turn_param_line(9, 11, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Turn Param 页步进调整
+// 参数说明     dir          +1=增加，-1=减少
+// 参数说明     long_step    0=短按步长，1=长按步长
+// 返回参数     void
+// 使用示例     menu_turn_param_step(1, 0);
+// 备注信息     按当前字段选择步长，修改后交给 turn_control_set_param 限幅。
+// 实现来源     混合：turn_control_set_param / turn_control_get_param（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_turn_param_step(int8_t dir, uint8_t long_step)
+{
+    float step;
+
+    switch (g_turn_param_index)
+    {
+        case 0:
+            step = long_step ? 10.0f : 1.0f;
+            g_turn_param.target_yaw += (float)dir * step;
+            break;
+        case 1:
+            step = long_step ? 5.0f : 0.5f;
+            g_turn_param.kp_yaw += (float)dir * step;
+            break;
+        case 2:
+            step = long_step ? 0.1f : 0.01f;
+            g_turn_param.ki_yaw += (float)dir * step;
+            break;
+        case 3:
+            step = long_step ? 1.0f : 0.1f;
+            g_turn_param.kd_yaw += (float)dir * step;
+            break;
+        case 4:
+            step = long_step ? 1.0f : 0.1f;
+            g_turn_param.kp_rate += (float)dir * step;
+            break;
+        case 5:
+            step = long_step ? 0.1f : 0.01f;
+            g_turn_param.ki_rate += (float)dir * step;
+            break;
+        case 6:
+            step = long_step ? 1.0f : 0.1f;
+            g_turn_param.kd_rate += (float)dir * step;
+            break;
+        case 7:
+            step = long_step ? 50.0f : 10.0f;
+            g_turn_param.yaw_rate_max += (float)dir * step;
+            break;
+        case 8:
+            step = long_step ? 200.0f : 50.0f;
+            g_turn_param.turn_max += (float)dir * step;
+            break;
+        case 9:
+        default:
+            if (!long_step)
+            {
+                g_turn_param.dir = (int8_t)(-g_turn_param.dir);
+            }
+            break;
+    }
+
+    turn_control_set_param(&g_turn_param);
+    turn_control_get_param(&g_turn_param);
+    menu_turn_param_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Turn Param 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     KEY1 增加、KEY2 减少，KEY3 切字段，KEY4 停控制并保存到 DFlash page 5 后返回。
+// 实现来源     混合：turn_control_set_param / turn_control_save（自写）+ 菜单（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_turn_param_key(uint8_t event)
+{
+    if (event & MENU_EVENT_UP)
+    {
+        menu_turn_param_step(1, 0);
+    }
+
+    if (event & MENU_EVENT_UP_LONG)
+    {
+        menu_turn_param_step(1, 1);
+    }
+
+    if (event & MENU_EVENT_DOWN)
+    {
+        menu_turn_param_step(-1, 0);
+    }
+
+    if (event & MENU_EVENT_DOWN_LONG)
+    {
+        menu_turn_param_step(-1, 1);
+    }
+
+    if (event & MENU_EVENT_OK)
+    {
+        g_turn_param_index = (uint8_t)((g_turn_param_index + 1) % 10);
+        menu_turn_param_tick();
+    }
+
+    if (event & MENU_EVENT_BACK)
+    {
+        screen_clear_line(14);
+        screen_show_line(14, "Saving...");
+        nav_control_stop();
+        turn_control_stop();
+        nav_control_stop();
+        speed_control_stop_with_reason(SPEED_STOP_SAVE);
+        balance_stop();
+        turn_control_set_param(&g_turn_param);
+        if (turn_control_save() != 0)
+        {
+            screen_clear_line(14);
+            screen_show_line(14, "SAVE FAIL");
+            return 1;
+        }
+        menu_go_back();
+        return 1;
+    }
+
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Driving 按钮：启动整车行驶
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 Driving 列表 Start 项调用
+// 备注信息     依次启动平衡、速度环、转向环、清零起点位置并启动目标点导航；
+//              转向启动时清除 yaw，INS 位置清零；任一步失败都回滚已启动的环；
+//              速度目标沿用 Speed Param 巡航速度，目标点来自 Drive Target 保存值。
+// 实现来源     混合：balance_start / speed_control_start / turn_control_start / ins_reset / nav_control_start（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_start(void)
+{
+    leg_test_stop();
+    nav_control_stop();
+    turn_control_stop();
+    speed_control_stop_with_reason(SPEED_STOP_MENU);
+
+    if (balance_start() != 0)
+    {
+        menu_driving_tick();
+        return;
+    }
+
+    if (speed_control_start() != 0)
+    {
+        balance_stop();
+        menu_driving_tick();
+        return;
+    }
+
+    if (turn_control_start() != 0)
+    {
+        speed_control_stop_with_reason(SPEED_STOP_START_FAIL);
+        balance_stop();
+    }
+    else
+    {
+        ins_reset();                /* 起点位置清零，yaw 已在 turn_control_start 内清零 */
+        if (nav_control_start() != 0)
+        {
+            nav_control_stop();
+            turn_control_stop();
+            speed_control_stop_with_reason(SPEED_STOP_START_FAIL);
+            balance_stop();
+        }
+    }
+
+    menu_driving_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Driving 按钮：停止整车行驶
+// 参数说明     void
+// 返回参数     void
+// 使用示例     由 Driving 列表 Stop 项调用
+// 备注信息     三环一起停：停转向、停速度环、停平衡，占空比归零。
+// 实现来源     混合：turn_control_stop / speed_control_stop / balance_stop（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_stop(void)
+{
+    nav_control_stop();
+    turn_control_stop();
+    speed_control_stop_with_reason(SPEED_STOP_USER);
+    balance_stop();
+    menu_driving_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Driving 列表页状态行刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Driving 列表页 tick 中调用
+// 备注信息     第 14 行显示到目标距离（cm）、目标航向和当前 yaw。
+// 实现来源     自写：nav_control_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_tick(void)
+{
+    nav_control_status_t nst;
+    char y_text[8];
+    char text[32];
+    int dist_cm;
+
+    nav_control_get_status(&nst);
+    menu_servo_trim_text(y_text, sizeof(y_text), nst.yaw);
+    dist_cm = (int)(nst.distance / 10.0f + 0.5f);
+
+    screen_clear_line(14);
+    snprintf(text, sizeof(text), "P:%u/%u D:%d Y:%s",
+             (unsigned)(nst.point_index + 1), (unsigned)nst.point_count,
+             dist_cm, y_text);
+    screen_show_line(14, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Driving 列表页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     KEY4 返回 Control 前停三环；UP/DOWN/OK 交给默认列表导航。
+// 实现来源     混合：turn_control_stop / speed_control_stop / balance_stop（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_driving_key(uint8_t event)
+{
+    if (event & MENU_EVENT_BACK)
+    {
+        nav_control_stop();
+        turn_control_stop();
+        speed_control_stop_with_reason(SPEED_STOP_MENU);
+        balance_stop();
+        menu_go_back();
+        return 1;
+    }
+
+    return 0;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Driving Status 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Driving -> Status 时调用
+// 备注信息     清屏、标题并立即刷新状态。
+// 实现来源     自写：screen_* + menu_driving_status_tick
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_status_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Drive Status");
+    screen_show_line(14, "KEY4: Back");
+    menu_driving_status_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Driving Status 页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Driving Status 页 tick 中调用
+// 备注信息     显示导航 State/X/Y/Target/Dist/Hdg/Yaw/Spd/Turn/Pitch/Duty，约 100ms 刷新。
+// 实现来源     自写：balance_get_status / speed_control_get_status / turn_control_get_status + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_status_tick(void)
+{
+    balance_status_t bst;
+    speed_control_status_t sst;
+    turn_control_status_t tst;
+    nav_control_status_t nst;
+    char a[8];
+    char b[8];
+    char text[32];
+    int turn_i;
+
+    balance_get_status(&bst);
+    speed_control_get_status(&sst);
+    turn_control_get_status(&tst);
+    nav_control_get_status(&nst);
+
+    screen_clear_line(2);
+    if (nst.state == NAV_STATE_RUN)
+    {
+        snprintf(text, sizeof(text), "State : RUN %u/%u",
+                 (unsigned)(nst.point_index + 1), (unsigned)nst.point_count);
+        screen_show_line(2, text);
+    }
+    else if (nst.state == NAV_STATE_ARRIVED)
+    {
+        snprintf(text, sizeof(text), "State : ARRIVED %u/%u",
+                 (unsigned)(nst.point_index + 1), (unsigned)nst.point_count);
+        screen_show_line(2, text);
+    }
+    else
+    {
+        screen_show_line(2, "State : STOP");
+    }
+
+    menu_servo_trim_text(a, sizeof(a), nst.x / 10.0f);
+    snprintf(text, sizeof(text), "X   : %s cm", a);
+    screen_clear_line(3);
+    screen_show_line(3, text);
+
+    menu_servo_trim_text(a, sizeof(a), nst.y / 10.0f);
+    snprintf(text, sizeof(text), "Y   : %s cm", a);
+    screen_clear_line(4);
+    screen_show_line(4, text);
+
+    menu_servo_trim_text(a, sizeof(a), nst.target_x / 10.0f);
+    snprintf(text, sizeof(text), "TgtX: %s cm", a);
+    screen_clear_line(5);
+    screen_show_line(5, text);
+
+    menu_servo_trim_text(a, sizeof(a), nst.target_y / 10.0f);
+    snprintf(text, sizeof(text), "TgtY: %s cm", a);
+    screen_clear_line(6);
+    screen_show_line(6, text);
+
+    menu_servo_trim_text(a, sizeof(a), nst.distance / 10.0f);
+    snprintf(text, sizeof(text), "Dist: %s cm", a);
+    screen_clear_line(7);
+    screen_show_line(7, text);
+
+    menu_servo_trim_text(a, sizeof(a), nst.target_heading);
+    snprintf(text, sizeof(text), "Hdg : %s deg", a);
+    screen_clear_line(8);
+    screen_show_line(8, text);
+
+    menu_servo_trim_text(a, sizeof(a), nst.yaw);
+    snprintf(text, sizeof(text), "Yaw : %s deg", a);
+    screen_clear_line(9);
+    screen_show_line(9, text);
+
+    menu_servo_trim_text(a, sizeof(a), sst.target * SPEED_RPM_TO_MMS / 10.0f);
+    menu_servo_trim_text(b, sizeof(b), sst.actual * SPEED_RPM_TO_MMS / 10.0f);
+    snprintf(text, sizeof(text), "Spd : %s / %s", a, b);
+    screen_clear_line(10);
+    screen_show_line(10, text);
+
+    turn_i = (int)((tst.turn >= 0.0f) ? (tst.turn + 0.5f) : (tst.turn - 0.5f));
+    snprintf(text, sizeof(text), "Turn: %d", turn_i);
+    screen_clear_line(11);
+    screen_show_line(11, text);
+
+    menu_servo_trim_text(a, sizeof(a), bst.pitch);
+    menu_servo_trim_text(b, sizeof(b), bst.rate);
+    snprintf(text, sizeof(text), "Pit : %s / %s", a, b);
+    screen_clear_line(12);
+    screen_show_line(12, text);
+
+    snprintf(text, sizeof(text), "Duty: %d", (int)bst.duty);
+    screen_clear_line(13);
+    screen_show_line(13, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Target 列表/编辑共用的单行显示
+// 参数说明     index       字段序号
+// 参数说明     line        屏幕行号
+// 参数说明     text        显示文本
+// 返回参数     void
+// 使用示例     内部使用
+// 备注信息     当前选中字段反色，其余字段清行后显示。
+// 实现来源     自写：screen_show_line_highlight / screen_clear_line / screen_show_line
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_target_line(uint8_t index, uint8_t line, const char *text)
+{
+    if (index == g_target_field)
+    {
+        screen_show_line_highlight(line, text);
+    }
+    else
+    {
+        screen_clear_line(line);
+        screen_show_line(line, text);
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Target 目标点列表刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Target 列表或增删/切换选择时调用
+// 备注信息     显示 Point1~PointN，当前选中项反色；底部提示按键。
+//              每个点显示坐标和到达半径（cm，内部 mm）。
+// 实现来源     混合：nav_control_get_count / nav_control_get_point（自写）+ screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_target_list_show(void)
+{
+    uint8_t count = nav_control_get_count();
+    uint8_t i;
+    nav_point_t p;
+    char x[8];
+    char y[8];
+    char r[8];
+    char text[32];
+
+    if (current_index >= count)
+    {
+        current_index = (uint8_t)(count - 1);
+    }
+
+    for (i = 0; i < NAV_MAX_POINTS; i++)
+    {
+        screen_clear_line((uint8_t)(2 + i));
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        if (nav_control_get_point(i, &p) != 0)
+        {
+            break;
+        }
+
+        menu_servo_trim_text(x, sizeof(x), p.target_x / 10.0f);
+        menu_servo_trim_text(y, sizeof(y), p.target_y / 10.0f);
+        menu_servo_trim_text(r, sizeof(r), p.arrive_r / 10.0f);
+        snprintf(text, sizeof(text), "Point%u %s,%s R:%s",
+                 (unsigned)(i + 1), x, y, r);
+
+        if (i == current_index)
+        {
+            screen_show_line_highlight((uint8_t)(2 + i), text);
+        }
+        else
+        {
+            screen_show_line((uint8_t)(2 + i), text);
+        }
+    }
+
+    screen_clear_line(12);
+    screen_clear_line(13);
+    screen_show_line(13, "K3L:Add  K4:Save");
+    screen_clear_line(14);
+    screen_show_line(14, "K1/2:Select K3:Edit");
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Point 编辑页刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Point 编辑或步进调整后调用
+// 备注信息     显示 TargetX/TargetY/ArriveR/Delete 四项，当前项反色；
+//              Delete 项按 KEY3 删除该点。
+// 实现来源     自写：snprintf + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_target_edit_tick(void)
+{
+    char t[8];
+    char text[32];
+
+    menu_servo_trim_text(t, sizeof(t), g_target_point.target_x / 10.0f);
+    snprintf(text, sizeof(text), "TargetX: %s cm", t);
+    menu_driving_target_line(0, 2, text);
+
+    menu_servo_trim_text(t, sizeof(t), g_target_point.target_y / 10.0f);
+    snprintf(text, sizeof(text), "TargetY: %s cm", t);
+    menu_driving_target_line(1, 3, text);
+
+    menu_servo_trim_text(t, sizeof(t), g_target_point.arrive_r / 10.0f);
+    snprintf(text, sizeof(text), "ArriveR: %s cm", t);
+    menu_driving_target_line(2, 4, text);
+
+    menu_driving_target_line(3, 5, "Delete");
+
+    screen_clear_line(12);
+    screen_clear_line(13);
+    screen_clear_line(14);
+    if (g_target_field == 3)
+    {
+        screen_show_line(14, "K3:Delete K4:Back");
+    }
+    else
+    {
+        screen_show_line(14, "K1/2:+- K3:Next K4:Back");
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     进入当前选中目标点的编辑页
+// 参数说明     void
+// 返回参数     void
+// 使用示例     Target 列表按 KEY3 时调用
+// 备注信息     读取当前点参数，切换编辑模式并刷新屏幕。
+// 实现来源     混合：nav_control_get_point（自写）+ screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_target_enter_edit(void)
+{
+    char text[32];
+
+    if (nav_control_get_point(current_index, &g_target_point) != 0)
+    {
+        return;
+    }
+
+    g_target_edit_index = current_index;
+    g_target_mode = 1;
+    g_target_field = 0;
+
+    screen_clear();
+    snprintf(text, sizeof(text), "Edit Point%u", (unsigned)(g_target_edit_index + 1));
+    screen_show_line_highlight(MENU_LINE_TITLE, text);
+    menu_driving_target_edit_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     退出目标点编辑页，返回 Target 列表
+// 参数说明     void
+// 返回参数     void
+// 使用示例     Point 编辑页按 KEY4 时调用
+// 备注信息     回到列表并保持选中刚才编辑的点。
+// 实现来源     自写：screen_* + menu_driving_target_list_show
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_target_exit_edit(void)
+{
+    g_target_mode = 0;
+    current_index = g_target_edit_index;
+
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Target");
+    menu_driving_target_list_show();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Target 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入 Driving -> Target 时调用
+// 备注信息     先停控制，加载目标点列表并选中第 0 项。
+// 实现来源     混合：nav_control_stop / turn_control_stop / speed_control_stop /
+//              balance_stop + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_target_draw(void)
+{
+    nav_control_stop();
+    turn_control_stop();
+    speed_control_stop_with_reason(SPEED_STOP_MENU);
+    balance_stop();
+
+    g_target_mode = 0;
+    g_target_field = 0;
+    if (current_index >= nav_control_get_count())
+    {
+        current_index = 0;
+    }
+
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "Target");
+    menu_driving_target_list_show();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Target 页周期刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 Target 编辑页 tick 中刷新数值
+// 备注信息     列表模式不需要周期刷新；编辑模式刷新当前点数值和提示。
+// 实现来源     自写
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_target_tick(void)
+{
+    if (g_target_mode == 1)
+    {
+        menu_driving_target_edit_tick();
+    }
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Point 编辑页步进调整
+// 参数说明     dir          +1=增加，-1=减少
+// 参数说明     long_step    0=短按步长，1=长按步长
+// 返回参数     void
+// 使用示例     menu_driving_target_step(1, 0);
+// 备注信息     TargetX/Y 短按 10cm、长按 50cm；ArriveR 短按 5cm、长按 20cm；
+//              Delete 行不调整数值。
+// 实现来源     混合：nav_control_set_point / nav_control_get_point（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_driving_target_step(int8_t dir, uint8_t long_step)
+{
+    float step;
+
+    switch (g_target_field)
+    {
+        case 0:
+            step = long_step ? 500.0f : 100.0f;
+            g_target_point.target_x += (float)dir * step;
+            break;
+        case 1:
+            step = long_step ? 500.0f : 100.0f;
+            g_target_point.target_y += (float)dir * step;
+            break;
+        case 2:
+            step = long_step ? 200.0f : 50.0f;
+            g_target_point.arrive_r += (float)dir * step;
+            break;
+        case 3:
+        default:
+            return;
+    }
+
+    if (nav_control_set_point(g_target_edit_index, &g_target_point) == 0)
+    {
+        nav_control_get_point(g_target_edit_index, &g_target_point);
+    }
+    menu_driving_target_edit_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     Target 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     列表：KEY1/2 上下移动，KEY3 进入编辑，长按 KEY3 在末尾新增点，
+//              KEY4 保存列表到 DFlash page 6 并返回 Driving；
+//              编辑：KEY1/2 调整当前参数，KEY3 下移字段，Delete 行按 KEY3 删除，
+//              KEY4 返回列表。
+// 实现来源     混合：nav_control_add_point / nav_control_delete_point /
+//              nav_control_set_point / nav_control_save（自写）+ 菜单（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_driving_target_key(uint8_t event)
+{
+    if (g_target_mode == 0)
+    {
+        uint8_t count = nav_control_get_count();
+
+        if (event & MENU_EVENT_UP)
+        {
+            current_index = (current_index == 0) ? (uint8_t)(count - 1)
+                                                 : (uint8_t)(current_index - 1);
+            menu_driving_target_list_show();
+        }
+        else if (event & MENU_EVENT_DOWN)
+        {
+            current_index = (uint8_t)((current_index + 1 >= count) ? 0 : (current_index + 1));
+            menu_driving_target_list_show();
+        }
+        else if (event & MENU_EVENT_OK_LONG)
+        {
+            nav_point_t p;
+            p.target_x = 0.0f;
+            p.target_y = 0.0f;
+            p.arrive_r = NAV_ARRIVE_R_DEFAULT;
+
+            if (nav_control_add_point(&p) == 0)
+            {
+                current_index = (uint8_t)(nav_control_get_count() - 1);
+                menu_driving_target_list_show();
+            }
+            else
+            {
+                screen_clear_line(12);
+                screen_show_line(12, "MAX POINTS");
+            }
+        }
+        else if (event & MENU_EVENT_OK)
+        {
+            menu_driving_target_enter_edit();
+        }
+        else if (event & MENU_EVENT_BACK)
+        {
+            screen_clear_line(13);
+            screen_show_line(13, "Saving...");
+            nav_control_stop();
+            turn_control_stop();
+            speed_control_stop_with_reason(SPEED_STOP_SAVE);
+            balance_stop();
+            if (nav_control_save() != 0)
+            {
+                screen_clear_line(13);
+                screen_show_line(13, "SAVE FAIL");
+                return 1;
+            }
+            menu_go_back();
+            return 1;
+        }
+
+        return 1;
+    }
+
+    /* Point 编辑模式 */
+    if (event & MENU_EVENT_UP)
+    {
+        menu_driving_target_step(1, 0);
+    }
+
+    if (event & MENU_EVENT_UP_LONG)
+    {
+        menu_driving_target_step(1, 1);
+    }
+
+    if (event & MENU_EVENT_DOWN)
+    {
+        menu_driving_target_step(-1, 0);
+    }
+
+    if (event & MENU_EVENT_DOWN_LONG)
+    {
+        menu_driving_target_step(-1, 1);
+    }
+
+    if (event & MENU_EVENT_OK)
+    {
+        if (g_target_field < 3)
+        {
+            g_target_field++;
+            menu_driving_target_edit_tick();
+        }
+        else
+        {
+            if (nav_control_delete_point(g_target_edit_index) == 0)
+            {
+                if (current_index >= nav_control_get_count())
+                {
+                    current_index = (uint8_t)(nav_control_get_count() - 1);
+                }
+                menu_driving_target_exit_edit();
+            }
+            else
+            {
+                screen_clear_line(12);
+                screen_show_line(12, "KEEP AT LEAST 1");
+            }
+        }
+    }
+
+    if (event & MENU_EVENT_BACK)
+    {
+        menu_driving_target_exit_edit();
+        return 1;
+    }
+
+    return 1;
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     INS 页整页绘制
+// 参数说明     void
+// 返回参数     void
+// 使用示例     进入主菜单 INS 页时调用
+// 备注信息     清屏、画标题和底部提示，并立即刷新一次位置。
+//              进入后位置积分一直在主循环运行，可手推车观察 X/Y。
+// 实现来源     自写：screen_* + menu_ins_tick
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_ins_draw(void)
+{
+    screen_clear();
+    screen_show_line_highlight(MENU_LINE_TITLE, "INS");
+    screen_show_line(14, "K3:Reset Pos&Yaw");
+    menu_ins_tick();
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     INS 页数值刷新
+// 参数说明     void
+// 返回参数     void
+// 使用示例     只在 INS 页 tick 中调用
+// 备注信息     显示 X/Y（cm）、前进速度（cm/s）、yaw（deg）及 IMU/电机在线状态，
+//              约 100ms 刷新。
+// 实现来源     自写：ins_get_data / imu_get_data / motor_get_data + screen_*
+//-------------------------------------------------------------------------------------------------------------------
+static void menu_ins_tick(void)
+{
+    ins_data_t ins;
+    imu_data_t imu;
+    motor_data_t motor;
+    char a[8];
+    char text[32];
+
+    ins_get_data(&ins);
+    imu_get_data(&imu);
+    motor_get_data(&motor);
+
+    menu_servo_trim_text(a, sizeof(a), ins.x / 10.0f);
+    snprintf(text, sizeof(text), "X   : %s cm", a);
+    screen_clear_line(2);
+    screen_show_line(2, text);
+
+    menu_servo_trim_text(a, sizeof(a), ins.y / 10.0f);
+    snprintf(text, sizeof(text), "Y   : %s cm", a);
+    screen_clear_line(3);
+    screen_show_line(3, text);
+
+    menu_servo_trim_text(a, sizeof(a), ins.speed / 10.0f);
+    snprintf(text, sizeof(text), "Spd : %s cm/s", a);
+    screen_clear_line(4);
+    screen_show_line(4, text);
+
+    menu_servo_trim_text(a, sizeof(a), ins.yaw);
+    snprintf(text, sizeof(text), "Yaw : %s deg", a);
+    screen_clear_line(5);
+    screen_show_line(5, text);
+
+    snprintf(text, sizeof(text), "IMU : %s", imu.ready ? "OK" : "--");
+    screen_clear_line(6);
+    screen_show_line(6, text);
+
+    snprintf(text, sizeof(text), "Motor: %s", motor.online ? "ON" : "--");
+    screen_clear_line(7);
+    screen_show_line(7, text);
+}
+
+//-------------------------------------------------------------------------------------------------------------------
+// 函数简介     INS 页按键处理
+// 参数说明     event       菜单事件位
+// 返回参数     uint8_t     1=已处理，0=未处理
+// 使用示例     由 menu_update() 调用
+// 备注信息     短按 KEY3 同时清零位置和 yaw，方便重新手推测试；KEY4 由默认处理返回。
+// 实现来源     混合：imu_yaw_zero / ins_reset（自写）+ 菜单按键处理（自写）
+//-------------------------------------------------------------------------------------------------------------------
+static uint8_t menu_ins_key(uint8_t event)
+{
+    if (event & MENU_EVENT_OK)
+    {
+        imu_yaw_zero();
+        ins_reset();
+        menu_ins_tick();
         return 1;
     }
 
@@ -1753,6 +2995,7 @@ static uint8_t menu_control_param_key(uint8_t event)
     {
         screen_clear_line(14);
         screen_show_line(14, "Saving...");
+        nav_control_stop();
         speed_control_stop_with_reason(SPEED_STOP_SAVE);
         balance_stop();                 /* Flash 写入会阻塞几十毫秒，先停控制 */
         balance_set_param(&g_control_param);
@@ -1862,7 +3105,7 @@ static void menu_speed_param_step(int8_t dir, uint8_t long_step)
     switch (g_speed_param_index)
     {
         case 0:
-            step = long_step ? 0.5f : 0.2f;
+            step = long_step ? 10.0f : 1.0f;
             g_speed_param.target_rpm += (float)dir * step * 10.0f / SPEED_RPM_TO_MMS;
             break;
         case 1:
@@ -1929,6 +3172,7 @@ static uint8_t menu_speed_param_key(uint8_t event)
     {
         screen_clear_line(14);
         screen_show_line(14, "Saving...");
+        nav_control_stop();
         speed_control_stop_with_reason(SPEED_STOP_SAVE);
         speed_control_set_param(&g_speed_param);
         if (speed_control_save() != 0)
@@ -2474,5 +3718,28 @@ void menu_key_scan_isr(void)
     {
         g_long_delay[1] = 0;
         g_long_repeat[1] = 0;
+    }
+
+    /* 长按 OK（KEY3）：释放前只触发一次，用于 IMU 零偏校准 */
+    if (key_get_state(MENU_KEY_OK) == KEY_LONG_PRESS)
+    {
+        if (!g_ok_long_used)
+        {
+            if (g_ok_long_delay < MENU_KEY_LONG_DELAY)
+            {
+                g_ok_long_delay++;
+            }
+
+            if (g_ok_long_delay >= MENU_KEY_LONG_DELAY)
+            {
+                menu_event |= MENU_EVENT_OK_LONG;
+                g_ok_long_used = 1;
+            }
+        }
+    }
+    else
+    {
+        g_ok_long_delay = 0;
+        g_ok_long_used = 0;
     }
 }

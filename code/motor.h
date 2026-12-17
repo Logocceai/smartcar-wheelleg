@@ -9,7 +9,8 @@
 #define MOTOR_RX_PIN                (UART3_RX_P15_7)
 #define MOTOR_DUTY_MAX              (10000)     // 协议占空比上限
 #define MOTOR_SEND_PERIOD_MS        (10)        // 占空比发送周期
-#define MOTOR_OFFLINE_MS            (100)       // 速度帧超时时间
+#define MOTOR_OFFLINE_MS            (1000)      // 速度帧超时时间
+#define MOTOR_SPEED_REQUEST_PERIOD_MS (1000)     // 0x02 速度请求重发周期
 
 #define MOTOR_LEFT_DIR              (-1)        // 左轮安装方向与右轮相反，输出取反；改成 1 可恢复
 #define MOTOR_RIGHT_DIR             (1)         // 右轮方向，保持 1

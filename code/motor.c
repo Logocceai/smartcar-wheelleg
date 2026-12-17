@@ -14,6 +14,7 @@ static volatile motor_data_t g_motor;   // 速度快照
 static int16_t g_duty_left;             // 目标占空比
 static int16_t g_duty_right;
 static uint32_t g_last_send_ms;         // 上次发送时刻
+static uint32_t g_last_speed_req_ms;    // 上次 0x02 速度请求时刻
 static volatile uint32_t g_last_rx_ms;  // 上次收到速度帧时刻
 static uint8_t g_test_active;           // 1=测试运行中
 static uint32_t g_test_end_ms;          // 测试运行截止时刻
@@ -99,6 +100,7 @@ void motor_init(void)
     g_duty_right = 0;
     g_test_active = 0;
     g_last_send_ms = system_getval_ms();
+    g_last_speed_req_ms = g_last_send_ms;
     g_last_rx_ms = g_last_send_ms;
 
     motor_send_duty(0, 0);
@@ -165,7 +167,7 @@ void motor_test_run(int16_t left, int16_t right, uint32_t duration_ms)
 // 返回参数     void
 // 使用示例     在主循环中调用 motor_poll();
 // 备注信息     每 10ms 发送一次 0x01 占空比；测试运行到期自动归零；
-//              超过 100ms 没收到速度帧置 online=0。
+//              每 1000ms 重发一次 0x02 速度请求；超过 1000ms 没收到速度帧置 online=0。
 //              只在主循环调用；内部 uart_write_buffer 阻塞约 152us。
 // 实现来源     混合：uart_write_buffer / system_getval_ms（逐飞库）+ 周期调度与超时（自写）
 //-------------------------------------------------------------------------------------------------------------------
@@ -184,6 +186,12 @@ void motor_poll(void)
     {
         g_last_send_ms = now;
         motor_send_duty(g_duty_left, g_duty_right);
+    }
+
+    if ((uint32_t)(now - g_last_speed_req_ms) >= MOTOR_SPEED_REQUEST_PERIOD_MS)
+    {
+        g_last_speed_req_ms = now;
+        motor_request_speed();
     }
 
     if ((uint32_t)(now - g_last_rx_ms) > MOTOR_OFFLINE_MS)
